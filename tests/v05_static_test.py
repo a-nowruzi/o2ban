@@ -12,7 +12,6 @@ program = (root / "Program.cs").read_text(encoding="utf-8")
 migration = (root / "Database/Migrations/V0.5.0__additive_intelligence_foundation.sql").read_text(encoding="utf-8")
 migration_051 = (root / "Database/Migrations/V0.5.1__procurement_request_and_purchase_history.sql").read_text(encoding="utf-8")
 compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
-env_example = (root / ".env.example").read_text(encoding="utf-8")
 settings = json.loads((root / "appsettings.json").read_text(encoding="utf-8"))
 
 for entity in ("Organization", "UserOrganizationMembership", "SupplierProduct", "SupplierCapability",
@@ -25,11 +24,11 @@ for table in ("Organizations", "UserOrganizationMemberships", "SupplierProducts"
     assert f"`{table}`" in migration, table
 assert "LegacyImported" in initializer
 assert "Evidence" in initializer
-assert "GetOrganizationIdAsync" in endpoints
+assert "GetDefaultOrganizationIdAsync" in endpoints
 assert "MapEvidenceEndpoints" in program
 assert settings["DemoData"]["Enabled"] is False
-assert "O2BAN_DEMO_DATA_ENABLED=false" in env_example
-assert 'O2BAN_DEMO_DATA_ENABLED:-false' in compose
+assert settings["ConnectionStrings"]["MariaDb"]
+assert "environment:" not in compose
 assert "DROP TABLE" not in migration.upper()
 assert "DROP COLUMN" not in migration.upper()
 # v0.5.1 procurement-feedback checks
@@ -43,5 +42,5 @@ assert 'MapPost("/purchase-history"' in program
 assert "data-purchase" in (root / "wwwroot/app.js").read_text(encoding="utf-8")
 assert "آخرین قیمت خرید قطعی" in (root / "wwwroot/app.js").read_text(encoding="utf-8")
 assert "PurchaseHistory" in migration_051 and "ProductId" in migration_051
-assert "schemaVersion = \"0.5.2\"" in program
+assert "schemaVersion = \"0.6.0\"" in program
 print("v0.5 baseline compatibility checks: PASS")

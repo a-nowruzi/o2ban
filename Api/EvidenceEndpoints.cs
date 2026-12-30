@@ -12,13 +12,18 @@ public static class EvidenceEndpoints
     {
         var group = endpoints.MapGroup("/api/evidence-claims").RequireAuthorization();
 
-        group.MapGet("/", async (AppDb db) =>
-            Results.Ok(await db.EvidenceClaims.AsNoTracking()
-                .OrderByDescending(x => x.CreatedAt).Take(500).ToListAsync()));
+        group.MapGet("/", async (ClaimsPrincipal principal, AppDb db) =>
+        {
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+            if (organizationId is null) return (IResult)Results.Forbid();
+            return (IResult)Results.Ok(await db.EvidenceClaims.AsNoTracking()
+                .Where(x => x.OrganizationId == organizationId)
+                .OrderByDescending(x => x.CreatedAt).Take(500).ToListAsync());
+        });
 
         group.MapGet("/{id:int}", async (int id, ClaimsPrincipal principal, AppDb db) =>
         {
-            var organizationId = await GetOrganizationIdAsync(principal, db);
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
             if (organizationId is null) return (IResult)Results.Forbid();
             var claim = await db.EvidenceClaims.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && x.OrganizationId == organizationId);
             if (claim is null) return (IResult)Results.NotFound();
@@ -39,7 +44,7 @@ public static class EvidenceEndpoints
                 return (IResult)Results.BadRequest(new { message = "طول یا بازه زمانی یکی از فیلدهای ادعا معتبر نیست." });
             if (!await db.Suppliers.AnyAsync(x => x.Id == request.SupplierId))
                 return (IResult)Results.BadRequest(new { message = "تأمین‌کننده انتخاب‌شده وجود ندارد." });
-            var organizationId = await GetOrganizationIdAsync(principal, db);
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
             if (organizationId is null) return (IResult)Results.Forbid();
 
             var claim = new EvidenceClaim
@@ -61,6 +66,7 @@ public static class EvidenceEndpoints
             };
             var organizationCode = await db.Organizations.Where(x => x.Id == organizationId.Value)
                 .Select(x => x.Code).SingleAsync();
+            await using var transaction = await db.Database.BeginTransactionAsync();
             db.EvidenceClaims.Add(claim);
             await db.SaveChangesAsync();
             db.AuditEvents.Add(new AuditEvent
@@ -71,12 +77,13 @@ public static class EvidenceEndpoints
                 OccurredAt = DateTime.UtcNow
             });
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return (IResult)Results.Created($"/api/evidence-claims/{claim.Id}", claim);
         });
 
         group.MapPost("/{id:int}/reviews", async (int id, CreateReviewRequest request, ClaimsPrincipal principal, AppDb db) =>
         {
-            var organizationId = await GetOrganizationIdAsync(principal, db);
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
             if (organizationId is null) return (IResult)Results.Forbid();
             var claim = await db.EvidenceClaims.FirstOrDefaultAsync(x => x.Id == id && x.OrganizationId == organizationId);
             if (claim is null) return (IResult)Results.NotFound();
@@ -87,26 +94,29 @@ public static class EvidenceEndpoints
                 return (IResult)Results.BadRequest(new { message = "محدوده اعتبارسنجی الزامی است و طول فیلدها باید مجاز باشد." });
 
             var reviewer = principal.Identity?.Name ?? "unknown";
+            var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
             var review = new VerificationReview
             {
                 ClaimId = id, Decision = request.Decision, VerificationScope = request.Scope.Trim(),
                 Reviewer = reviewer, Notes = request.Notes?.Trim() ?? "", ReviewedAt = DateTime.UtcNow
             };
             claim.Status = request.Decision;
+            await using var transaction = await db.Database.BeginTransactionAsync();
             db.VerificationReviews.Add(review);
             db.AuditEvents.Add(new AuditEvent
             {
                 EntityType = "EvidenceClaim", EntityId = id.ToString(), Action = "VerificationReviewed",
-                Actor = reviewer, DetailsJson = JsonSerializer.Serialize(new { request.Decision, Scope = request.Scope }),
+                Actor = reviewer, OrganizationCode = organizationCode, DetailsJson = JsonSerializer.Serialize(new { request.Decision, Scope = request.Scope }),
                 OccurredAt = DateTime.UtcNow
             });
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return (IResult)Results.Created($"/api/evidence-claims/{id}/reviews/{review.Id}", review);
         });
 
         group.MapPost("/{id:int}/documents/metadata", async (int id, CreateDocumentMetadataRequest request, ClaimsPrincipal principal, AppDb db) =>
         {
-            var organizationId = await GetOrganizationIdAsync(principal, db);
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
             if (organizationId is null) return (IResult)Results.Forbid();
             if (!await db.EvidenceClaims.AnyAsync(x => x.Id == id && x.OrganizationId == organizationId)) return (IResult)Results.NotFound();
             if (string.IsNullOrWhiteSpace(request.FileName) || request.FileName.Length > 255 ||
@@ -118,6 +128,7 @@ public static class EvidenceEndpoints
                 (request.ExpiresAt.HasValue && request.IssuedAt.HasValue && request.ExpiresAt < request.IssuedAt))
                 return (IResult)Results.BadRequest(new { message = "نام فایل، کلید ذخیره‌سازی، SHA-256 معتبر و اندازه فایل الزامی است." });
 
+            var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
             var document = new EvidenceDocument
             {
                 ClaimId = id, OriginalFileName = request.FileName.Trim(), StorageKey = request.StorageKey.Trim(),
@@ -127,30 +138,23 @@ public static class EvidenceEndpoints
                 Status = "MetadataOnly",
                 UploadedBy = principal.Identity?.Name ?? "unknown", CreatedAt = DateTime.UtcNow
             };
+            await using var transaction = await db.Database.BeginTransactionAsync();
             db.EvidenceDocuments.Add(document);
             await db.SaveChangesAsync();
             db.AuditEvents.Add(new AuditEvent
             {
                 EntityType = "EvidenceDocument", EntityId = document.Id.ToString(), Action = "MetadataRegistered",
-                Actor = document.UploadedBy, DetailsJson = JsonSerializer.Serialize(new { document.ClaimId, document.Sha256, document.FileSizeBytes }),
+                Actor = document.UploadedBy, OrganizationCode = organizationCode, DetailsJson = JsonSerializer.Serialize(new { document.ClaimId, document.Sha256, document.FileSizeBytes }),
                 OccurredAt = DateTime.UtcNow
             });
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return (IResult)Results.Created($"/api/evidence-claims/{id}", document);
         });
 
         return endpoints;
     }
 
-    private static async Task<int?> GetOrganizationIdAsync(ClaimsPrincipal principal, AppDb db)
-    {
-        var userIdText = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (!int.TryParse(userIdText, out var userId)) return null;
-        return await db.UserOrganizationMemberships
-            .Where(x => x.UserId == userId && x.IsActive && x.IsDefault)
-            .Select(x => (int?)x.OrganizationId)
-            .FirstOrDefaultAsync();
-    }
 }
 
 public sealed record CreateClaimRequest(

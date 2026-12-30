@@ -49,7 +49,7 @@ else:
 check("Persian RTL web application loads", lambda: request("/"))
 check("liveness", lambda: request("/health/live"))
 _, readiness = request("/health/ready")
-assert readiness.get("schemaVersion") == "0.5.2", readiness
+assert readiness.get("schemaVersion") == "0.6.0", readiness
 check("MariaDB readiness, schema version and seeded lookup integrity", lambda: None)
 check("login with seeded expert", lambda: request("/api/auth/login", "POST", {"username":"expert1","password":"O2ban@2026"}))
 _, lookups = request("/api/lookups")

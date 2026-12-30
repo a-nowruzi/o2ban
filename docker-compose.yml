@@ -2,11 +2,8 @@ services:
   app:
     build: .
     restart: unless-stopped
-    environment:
-      ASPNETCORE_ENVIRONMENT: Production
-      TZ: Asia/Tehran
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8080:8083"
     volumes:
       - o2ban_evidence_data:/app/App_Data/Evidence
 

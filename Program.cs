@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.EntityFrameworkCore;
@@ -64,6 +65,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<AppDb>();
     await db.Database.EnsureCreatedAsync();
     await V05SchemaInitializer.EnsureAsync(db);
+    await V06SchemaInitializer.EnsureAsync(db);
     // Additive, idempotent lookup-table upgrade for databases created by v0.2/v0.3.
     await db.Database.ExecuteSqlRawAsync(@"CREATE TABLE IF NOT EXISTS `LookupOptions` (
         `Id` int NOT NULL AUTO_INCREMENT,
@@ -80,6 +82,7 @@ using (var scope = app.Services.CreateScope())
     // Run again after demo seeding so newly created pilot users receive their default organization membership,
     // and so newly seeded legacy Evidence rows are imported once into the v0.5 claim model.
     await V05SchemaInitializer.EnsureAsync(db);
+    await V06SchemaInitializer.EnsureAsync(db);
 }
 if (!app.Environment.IsDevelopment()) { app.UseHsts(); }
 // TLS is terminated by the Linux host's reverse proxy; the container serves private HTTP internally.
@@ -91,18 +94,22 @@ app.MapGet("/health/ready", async (AppDb db) =>
     var canConnect = await db.Database.CanConnectAsync();
     if (!canConnect) return (IResult)Results.StatusCode(503);
     var lookupCount = await db.LookupOptions.CountAsync(x => x.IsActive);
-    var schemaReady = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS `Value` FROM `SchemaVersions` WHERE `Version`='0.5.2'").SingleAsync() == 1L;
-    if (!schemaReady) return (IResult)Results.Problem("ارتقای ساختار دیتابیس نسخه ۰.۵.۲ کامل نشده است.", statusCode: 503);
+    var schemaReady = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS `Value` FROM `SchemaVersions` WHERE `Version`='0.6.0'").SingleAsync() == 1L;
+    if (!schemaReady) return (IResult)Results.Problem("ارتقای ساختار دیتابیس نسخه ۰.۶.۰ کامل نشده است.", statusCode: 503);
     if (lookupCount < 49) return (IResult)Results.Problem("اطلاعات پایه کامل نیست.", statusCode: 503);
-    return (IResult)Results.Ok(new { status = "ready", database = "MariaDB", schemaVersion = "0.5.2", activeLookupOptions = lookupCount });
+    return (IResult)Results.Ok(new { status = "ready", database = "MariaDB", schemaVersion = "0.6.0", activeLookupOptions = lookupCount });
 });
 
 app.MapPost("/api/auth/login", async (LoginRequest req, HttpContext ctx, AppDb db) => {
     var user = await db.Users.FirstOrDefaultAsync(x => x.Username == req.Username && x.IsActive);
     if (user is null || !PasswordUtil.Verify(req.Password, user.PasswordHash)) return (IResult)Results.Unauthorized();
-    var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, user.Id.ToString()), new(ClaimTypes.Name, user.FullName), new(ClaimTypes.Role, user.Role), new("org", user.OrganizationName) };
+    var membership = await db.UserOrganizationMemberships.Where(x => x.UserId == user.Id && x.IsActive && x.IsDefault)
+        .Join(db.Organizations.Where(x => x.IsActive), x => x.OrganizationId, x => x.Id,
+            (x, organization) => new { organization.Id, organization.Name }).FirstOrDefaultAsync();
+    if (membership is null) return (IResult)Results.Forbid();
+    var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, user.Id.ToString()), new(ClaimTypes.Name, user.FullName), new(ClaimTypes.Role, user.Role), new("org", membership.Name), new("orgId", membership.Id.ToString()) };
     await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)), new AuthenticationProperties { IsPersistent = req.RememberMe });
-    return (IResult)Results.Ok(new { name = user.FullName, role = user.Role, organization = user.OrganizationName });
+    return (IResult)Results.Ok(new { name = user.FullName, role = user.Role, organization = membership.Name, organizationId = membership.Id, demoDataEnabled = builder.Configuration.GetValue("DemoData:Enabled", false) });
 });
 app.MapPost("/api/auth/logout", async (HttpContext ctx) => { await ctx.SignOutAsync(); return Results.Ok(); });
 app.MapPost("/api/auth/change-password", async (ChangePasswordRequest req, ClaimsPrincipal principal, AppDb db) => {
@@ -113,7 +120,7 @@ app.MapPost("/api/auth/change-password", async (ChangePasswordRequest req, Claim
     if (string.IsNullOrWhiteSpace(req.NewPassword) || req.NewPassword.Length < 12) return (IResult)Results.BadRequest(new { message = "رمز جدید باید حداقل ۱۲ کاراکتر داشته باشد." });
     user.PasswordHash = PasswordUtil.Hash(req.NewPassword); await db.SaveChangesAsync(); return (IResult)Results.Ok(new { message = "رمز عبور تغییر کرد." });
 }).RequireAuthorization();
-app.MapGet("/api/auth/me", (ClaimsPrincipal p) => Results.Ok(new { name = p.Identity?.Name, role = p.FindFirst(ClaimTypes.Role)?.Value, organization = p.FindFirst("org")?.Value })).RequireAuthorization();
+app.MapGet("/api/auth/me", (ClaimsPrincipal p) => Results.Ok(new { name = p.Identity?.Name, role = p.FindFirst(ClaimTypes.Role)?.Value, organization = p.FindFirst("org")?.Value, organizationId = p.FindFirst("orgId")?.Value, demoDataEnabled = builder.Configuration.GetValue("DemoData:Enabled", false) })).RequireAuthorization();
 
 var api = app.MapGroup("/api").RequireAuthorization();
 api.MapGet("/lookups", async (AppDb db) =>
@@ -123,11 +130,19 @@ api.MapGet("/lookups", async (AppDb db) =>
     return Results.Ok(rows.GroupBy(x => x.Group)
         .ToDictionary(g => g.Key, g => g.Select(x => x.Value).ToArray()));
 });
-api.MapGet("/dashboard", async (AppDb db) => Results.Ok(new {
-    companies = await db.Companies.CountAsync(), suppliers = await db.Suppliers.CountAsync(), products = await db.Products.CountAsync(), requirements = await db.Requirements.CountAsync(), openRfqs = await db.Rfqs.CountAsync(x => x.Status != "بسته"), offers = await db.Offers.CountAsync(), feedback = await db.Feedback.CountAsync(),
-    recentRequirements = await db.Requirements.OrderByDescending(x => x.CreatedAt).Take(5).Select(x => new { x.Id, x.Title, x.Category, x.Status, x.CreatedAt }).ToListAsync(),
-    recentRfqs = await db.Rfqs.OrderByDescending(x => x.CreatedAt).Take(5).Select(x => new { x.Id, x.Code, x.Title, x.Status, x.Deadline }).ToListAsync()
-}));
+api.MapGet("/dashboard", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    return (IResult)Results.Ok(new {
+        companies = await db.Companies.CountAsync(), suppliers = await db.Suppliers.CountAsync(), products = await db.Products.CountAsync(),
+        requirements = await db.Requirements.CountAsync(x => x.OrganizationId == organizationId),
+        openRfqs = await db.Rfqs.CountAsync(x => x.OrganizationId == organizationId && x.Status != "بسته"),
+        offers = await db.Offers.CountAsync(x => x.OrganizationId == organizationId),
+        feedback = await db.Feedback.CountAsync(x => x.OrganizationId == organizationId),
+        recentRequirements = await db.Requirements.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).Take(5).Select(x => new { x.Id, x.Title, x.Category, x.Status, x.CreatedAt }).ToListAsync(),
+        recentRfqs = await db.Rfqs.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).Take(5).Select(x => new { x.Id, x.Code, x.Title, x.Status, x.Deadline }).ToListAsync()
+    });
+});
 
 api.MapGet("/companies", async (AppDb db) => Results.Ok(await db.Companies.OrderBy(x => x.Name).ToListAsync()));
 api.MapPost("/companies", async (Company x, AppDb db) => { x.Id = 0; x.CreatedAt = DateTime.UtcNow; db.Companies.Add(x); await db.SaveChangesAsync(); return Results.Created($"/api/companies/{x.Id}", x); });
@@ -173,8 +188,14 @@ api.MapPost("/products", async (Product x, AppDb db) => {
     if (await db.Products.AnyAsync(p => p.Code == x.Code)) return (IResult)Results.Conflict(new { message = "کالایی با این کد قبلاً ثبت شده است." });
     db.Products.Add(x); await db.SaveChangesAsync(); return (IResult)Results.Created($"/api/products/{x.Id}", x);
 });
-api.MapGet("/requirements", async (AppDb db) => Results.Ok(await db.Requirements.OrderByDescending(x => x.CreatedAt).ToListAsync()));
+api.MapGet("/requirements", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    return (IResult)Results.Ok(await db.Requirements.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).ToListAsync());
+});
 api.MapPost("/requirements", async (PurchaseRequirement x, ClaimsPrincipal p, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(p, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     x.Id = 0; x.Title = x.Title?.Trim() ?? ""; x.Brand = x.Brand?.Trim() ?? ""; x.Category = x.Category?.Trim() ?? ""; x.Description = x.Description?.Trim() ?? "";
     if (x.RequestedDate == default) x.RequestedDate = DateTime.UtcNow;
     if (string.IsNullOrWhiteSpace(x.Title) || string.IsNullOrWhiteSpace(x.Category) || string.IsNullOrWhiteSpace(x.Description)) return (IResult)Results.BadRequest(new { message = "عنوان، گروه کالا و شرح فنی درخواست الزامی است." });
@@ -187,10 +208,18 @@ api.MapPost("/requirements", async (PurchaseRequirement x, ClaimsPrincipal p, Ap
         return (IResult)Results.BadRequest(new { message = "واحد انتخاب‌شده معتبر نیست." });
     if (!await db.LookupOptions.AnyAsync(o => o.Group == "priority" && o.Value == x.Priority && o.IsActive))
         return (IResult)Results.BadRequest(new { message = "اولویت درخواست معتبر نیست." });
-    x.CreatedAt = DateTime.UtcNow; x.CreatedBy = p.Identity?.Name ?? "کاربر"; x.Status = "جدید"; db.Requirements.Add(x); await db.SaveChangesAsync(); return (IResult)Results.Created($"/api/requirements/{x.Id}", x);
+    x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow; x.CreatedBy = p.Identity?.Name ?? "کاربر"; x.Status = "جدید";
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    db.Requirements.Add(x); await db.SaveChangesAsync();
+    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("PurchaseRequirement", x.Id.ToString(), "Created", x.CreatedBy, JsonSerializer.Serialize(new { x.Title, x.Category, x.Quantity, x.Unit }), organizationCode));
+    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    return Results.Created($"/api/requirements/{x.Id}", x);
 });
-api.MapGet("/matches/{requirementId:int}", async (int requirementId, AppDb db) => {
-    var r = await db.Requirements.FindAsync(requirementId);
+api.MapGet("/matches/{requirementId:int}", async (int requirementId, ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    var r = await db.Requirements.FirstOrDefaultAsync(x => x.Id == requirementId && x.OrganizationId == organizationId);
     if (r is null) return (IResult)Results.NotFound();
     var ranked = (await db.Suppliers.ToListAsync())
         .Select(s => EvaluateMatch(r, s))
@@ -206,24 +235,37 @@ api.MapGet("/matches/{requirementId:int}", async (int requirementId, AppDb db) =
         });
     return (IResult)Results.Ok(ranked);
 });
-api.MapGet("/rfqs", async (AppDb db) => Results.Ok(await db.Rfqs.OrderByDescending(x => x.CreatedAt).ToListAsync()));
+api.MapGet("/rfqs", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    return (IResult)Results.Ok(await db.Rfqs.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).ToListAsync());
+});
 api.MapPost("/rfqs", async (Rfq x, ClaimsPrincipal p, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(p, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     x.Id = 0; x.Title = x.Title?.Trim() ?? ""; x.RequirementTitle = x.RequirementTitle?.Trim() ?? ""; x.InvitedSuppliers = x.InvitedSuppliers?.Trim() ?? "";
     if (string.IsNullOrWhiteSpace(x.Title) || string.IsNullOrWhiteSpace(x.RequirementTitle) || string.IsNullOrWhiteSpace(x.InvitedSuppliers)) return (IResult)Results.BadRequest(new { message = "عنوان، درخواست مرتبط و حداقل یک تأمین‌کننده دعوت‌شده الزامی است." });
     if (x.Deadline <= DateTime.UtcNow) return (IResult)Results.BadRequest(new { message = "مهلت پاسخ RFQ باید در آینده باشد." });
-    x.CreatedAt = DateTime.UtcNow; x.CreatedBy = p.Identity?.Name ?? "کاربر"; x.Status = "در انتظار پیشنهاد"; if (string.IsNullOrWhiteSpace(x.Code)) x.Code = $"RFQ-{DateTime.UtcNow:yyMMddHHmmss}";
+    x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow; x.CreatedBy = p.Identity?.Name ?? "کاربر"; x.Status = "در انتظار پیشنهاد"; if (string.IsNullOrWhiteSpace(x.Code)) x.Code = $"RFQ-{DateTime.UtcNow:yyMMddHHmmss}";
     if (await db.Rfqs.AnyAsync(r => r.Code == x.Code)) return (IResult)Results.Conflict(new { message = "کد RFQ تکراری است." });
-    db.Rfqs.Add(x); await db.SaveChangesAsync(); return (IResult)Results.Created($"/api/rfqs/{x.Id}", x);
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    db.Rfqs.Add(x); await db.SaveChangesAsync();
+    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Rfq", x.Id.ToString(), "Created", x.CreatedBy, JsonSerializer.Serialize(new { x.Code, x.Title, x.RequirementTitle }), organizationCode));
+    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    return Results.Created($"/api/rfqs/{x.Id}", x);
 });
-api.MapGet("/offers", async (AppDb db) =>
+api.MapGet("/offers", async (ClaimsPrincipal principal, AppDb db) =>
 {
-    var offers = await db.Offers.OrderByDescending(x => x.CreatedAt).ToListAsync();
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    var offers = await db.Offers.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).ToListAsync();
     // Keep the product filter inside SQL as a correlated EXISTS query. Passing a local
     // int[] to Contains() here can make EF Core evaluate a ReadOnlySpan<int> parameter
     // expression at runtime (the failure reported on /api/offers).
     var histories = offers.Any(o => o.ProductId > 0)
         ? await db.PurchaseHistory
-            .Where(x => x.Currency == "IRR" && x.ProductId > 0 && db.Offers.Any(o => o.ProductId == x.ProductId))
+            .Where(x => x.OrganizationId == organizationId && x.Currency == "IRR" && x.ProductId > 0 && db.Offers.Any(o => o.OrganizationId == organizationId && o.ProductId == x.ProductId))
             .OrderByDescending(x => x.PurchasedAt)
             .ThenByDescending(x => x.Id)
             .ToListAsync()
@@ -238,16 +280,24 @@ api.MapGet("/offers", async (AppDb db) =>
             latestPurchaseSupplier = h is not null && suppliers.TryGetValue(h.SupplierId, out var sn) ? sn : null, latestPurchaseUnit = h?.Unit, latestPurchaseCurrency = h?.Currency, priceChangePercent };
     }));
 });
-api.MapGet("/products/{productId:int}/last-purchase", async (int productId, AppDb db) => {
+api.MapGet("/products/{productId:int}/last-purchase", async (int productId, ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     if (!await db.Products.AnyAsync(x => x.Id == productId)) return (IResult)Results.NotFound(new { message = "کالا پیدا نشد." });
     var product = await db.Products.FirstAsync(x => x.Id == productId);
-    var h = await db.PurchaseHistory.Where(x => x.ProductId == productId && x.Unit == product.Unit && x.Currency == "IRR").OrderByDescending(x => x.PurchasedAt).ThenByDescending(x => x.Id).FirstOrDefaultAsync();
+    var h = await db.PurchaseHistory.Where(x => x.OrganizationId == organizationId && x.ProductId == productId && x.Unit == product.Unit && x.Currency == "IRR").OrderByDescending(x => x.PurchasedAt).ThenByDescending(x => x.Id).FirstOrDefaultAsync();
     if (h is null) return (IResult)Results.Ok(new { hasHistory = false });
     var supplier = await db.Suppliers.Where(x => x.Id == h.SupplierId).Select(x => x.Name).FirstOrDefaultAsync();
     return (IResult)Results.Ok(new { hasHistory = true, price = h.UnitPrice, date = h.PurchasedAt, supplierName = supplier, unit = h.Unit, currency = h.Currency, quantity = h.Quantity });
 });
-api.MapGet("/purchase-history", async (AppDb db) => Results.Ok(await db.PurchaseHistory.OrderByDescending(x => x.PurchasedAt).ToListAsync()));
+api.MapGet("/purchase-history", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    return (IResult)Results.Ok(await db.PurchaseHistory.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.PurchasedAt).ToListAsync());
+});
 api.MapPost("/purchase-history", async (PurchaseHistory x, ClaimsPrincipal p, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(p, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     x.Id = 0;
     x.ConfirmationReference = x.ConfirmationReference?.Trim() ?? "";
     if (x.ProductId <= 0 || x.SupplierId <= 0 || x.UnitPrice <= 0 || x.Quantity <= 0 || x.PurchasedAt == default || x.PurchasedAt.Date > DateTime.UtcNow.Date)
@@ -258,50 +308,115 @@ api.MapPost("/purchase-history", async (PurchaseHistory x, ClaimsPrincipal p, Ap
     if (x.ConfirmationReference.Length > 180) return (IResult)Results.BadRequest(new { message = "شماره سند حداکثر ۱۸۰ نویسه می‌تواند باشد." });
     x.Unit = product.Unit;
     x.Currency = "IRR";
+    x.OrganizationId = organizationId.Value;
     x.ConfirmedBy = p.Identity?.Name ?? "کاربر";
     x.ConfirmedAt = DateTime.UtcNow;
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    await using var transaction = await db.Database.BeginTransactionAsync();
     db.PurchaseHistory.Add(x); await db.SaveChangesAsync();
+    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("PurchaseHistory", x.Id.ToString(), "Confirmed", x.ConfirmedBy, JsonSerializer.Serialize(new { x.ProductId, x.SupplierId, x.UnitPrice, x.Quantity, x.PurchasedAt, x.ConfirmationReference }), organizationCode));
+    await db.SaveChangesAsync(); await transaction.CommitAsync();
     return (IResult)Results.Created($"/api/purchase-history/{x.Id}", new { x.Id, message = "سابقه خرید قطعی ثبت شد." });
 });
-api.MapPost("/offers", async (Offer x, AppDb db) => {
+api.MapPost("/offers", async (Offer x, ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     x.Id = 0; x.RfqCode = x.RfqCode?.Trim() ?? ""; x.SupplierName = x.SupplierName?.Trim() ?? "";
     x.ProductDescription = x.ProductDescription?.Trim() ?? ""; x.Unit = x.Unit?.Trim() ?? "";
     if (string.IsNullOrWhiteSpace(x.RfqCode) || string.IsNullOrWhiteSpace(x.SupplierName) || x.ProductId <= 0 || string.IsNullOrWhiteSpace(x.ProductDescription) || string.IsNullOrWhiteSpace(x.Unit)) return (IResult)Results.BadRequest(new { message = "کد RFQ، تأمین‌کننده، کالا، شرح کالا و واحد الزامی است." });
-    if (!await db.Rfqs.AnyAsync(r => r.Code == x.RfqCode)) return (IResult)Results.BadRequest(new { message = "کد RFQ در سامانه پیدا نشد." });
+    if (!await db.Rfqs.AnyAsync(r => r.Code == x.RfqCode && r.OrganizationId == organizationId)) return (IResult)Results.BadRequest(new { message = "کد RFQ در سازمان شما پیدا نشد." });
     if (!await db.Suppliers.AnyAsync(s => s.Name == x.SupplierName)) return (IResult)Results.BadRequest(new { message = "تأمین‌کننده در فهرست سامانه پیدا نشد؛ ابتدا رکورد آن را بررسی کنید." });
     var selectedProduct = await db.Products.FirstOrDefaultAsync(p => p.Id == x.ProductId);
     if (selectedProduct is null) return (IResult)Results.BadRequest(new { message = "کالای انتخاب‌شده معتبر نیست." });
     if (!string.Equals(x.Unit, selectedProduct.Unit, StringComparison.Ordinal)) return (IResult)Results.BadRequest(new { message = "واحد پیشنهاد باید با واحد پایه کالای کاتالوگ یکسان باشد تا مقایسه قیمت معتبر بماند." });
     if (x.UnitPrice <= 0 || x.Quantity <= 0 || x.DeliveryDays <= 0) return (IResult)Results.BadRequest(new { message = "قیمت، مقدار و زمان تحویل باید بیشتر از صفر باشند." });
     if (x.ValidUntil <= DateTime.UtcNow) return (IResult)Results.BadRequest(new { message = "تاریخ اعتبار پیشنهاد باید در آینده باشد." });
-    x.CreatedAt = DateTime.UtcNow; db.Offers.Add(x); await db.SaveChangesAsync(); return Results.Created($"/api/offers/{x.Id}", x);
+    x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow;
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    db.Offers.Add(x); await db.SaveChangesAsync();
+    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Offer", x.Id.ToString(), "Submitted", principal.Identity?.Name ?? "کاربر", JsonSerializer.Serialize(new { x.RfqCode, x.SupplierName, x.ProductId, x.UnitPrice, x.Quantity }), organizationCode));
+    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    return Results.Created($"/api/offers/{x.Id}", x);
 });
-api.MapGet("/evidence", async (AppDb db) => Results.Ok(await db.Evidence.OrderByDescending(x => x.CreatedAt).ToListAsync()));
-api.MapPost("/evidence", async (Evidence x, AppDb db) => {
+api.MapGet("/evidence", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    return (IResult)Results.Ok(await db.Evidence.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).ToListAsync());
+});
+api.MapPost("/evidence", async (Evidence x, ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     x.Id = 0; x.SupplierName = x.SupplierName?.Trim() ?? ""; x.Claim = x.Claim?.Trim() ?? ""; x.Notes = x.Notes?.Trim() ?? "";
     if (string.IsNullOrWhiteSpace(x.SupplierName) || string.IsNullOrWhiteSpace(x.Claim)) return (IResult)Results.BadRequest(new { message = "نام تأمین‌کننده و شرح ادعا الزامی است." });
     if (!await db.Suppliers.AnyAsync(s => s.Name == x.SupplierName)) return (IResult)Results.BadRequest(new { message = "تأمین‌کننده در سامانه پیدا نشد." });
     var sources = new[] { "اظهار شرکت", "کاتالوگ", "سند بارگذاری‌شده", "منبع رسمی", "بازرسی مستقل", "شواهد معامله" };
     var statuses = await db.LookupOptions.Where(o => o.Group == "evidence-status" && o.IsActive).Select(o => o.Value).ToListAsync();
     if (!sources.Contains(x.Source) || !statuses.Contains(x.Status)) return (IResult)Results.BadRequest(new { message = "منبع یا وضعیت شواهد معتبر نیست." });
-    x.CreatedAt = DateTime.UtcNow; db.Evidence.Add(x); await db.SaveChangesAsync(); return (IResult)Results.Created($"/api/evidence/{x.Id}", x);
+    x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow;
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    db.Evidence.Add(x); await db.SaveChangesAsync();
+    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Evidence", x.Id.ToString(), "ClaimRecorded", principal.Identity?.Name ?? "کاربر", JsonSerializer.Serialize(new { x.SupplierName, x.Claim, x.Source, x.Status }), organizationCode));
+    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    return (IResult)Results.Created($"/api/evidence/{x.Id}", x);
 });
-api.MapGet("/feedback", async (AppDb db) => Results.Ok(await db.Feedback.OrderByDescending(x => x.CreatedAt).ToListAsync()));
+api.MapGet("/feedback", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    return (IResult)Results.Ok(await db.Feedback.Where(x => x.OrganizationId == organizationId).OrderByDescending(x => x.CreatedAt).ToListAsync());
+});
 api.MapPost("/feedback", async (Feedback x, ClaimsPrincipal p, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(p, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
     x.Id = 0; x.Description = x.Description?.Trim() ?? "";
     var types = new[] { "مشکل", "پیشنهاد", "نقص اطلاعات", "خطا", "رضایت" };
     var modules = new[] { "عمومی", "شرکت‌ها", "تأمین‌کنندگان", "کاتالوگ", "درخواست خرید", "کشف تأمین‌کننده", "RFQ", "پیشنهادها", "شواهد", "گزارش‌ها" };
     if (!types.Contains(x.Type) || !modules.Contains(x.Module)) return (IResult)Results.BadRequest(new { message = "نوع بازخورد یا بخش نرم‌افزار معتبر نیست." });
     if (x.Rating < 1 || x.Rating > 5) return (IResult)Results.BadRequest(new { message = "امتیاز باید بین ۱ تا ۵ باشد." });
     if (string.IsNullOrWhiteSpace(x.Description) || x.Description.Length < 10) return (IResult)Results.BadRequest(new { message = "شرح بازخورد باید حداقل ۱۰ نویسه باشد." });
-    x.CreatedAt = DateTime.UtcNow; x.UserName = p.Identity?.Name ?? "کاربر"; db.Feedback.Add(x); await db.SaveChangesAsync(); return (IResult)Results.Created($"/api/feedback/{x.Id}", x);
+    x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow; x.UserName = p.Identity?.Name ?? "کاربر";
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    db.Feedback.Add(x); await db.SaveChangesAsync();
+    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Feedback", x.Id.ToString(), "Submitted", x.UserName, JsonSerializer.Serialize(new { x.Type, x.Module, x.Rating }), organizationCode));
+    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    return (IResult)Results.Created($"/api/feedback/{x.Id}", x);
 });
-api.MapGet("/reports", async (AppDb db) => Results.Ok(new {
-    users = await db.Users.CountAsync(), companies = await db.Companies.CountAsync(), suppliers = await db.Suppliers.CountAsync(), requirements = await db.Requirements.CountAsync(), rfqs = await db.Rfqs.CountAsync(), offers = await db.Offers.CountAsync(), feedback = await db.Feedback.CountAsync(),
-    avgSupplierScore = await db.Suppliers.AverageAsync(x => (double?)x.InitialScore) ?? 0,
-    evidenceByStatus = await db.Suppliers.GroupBy(x => x.EvidenceStatus).Select(g => new { status = g.Key, count = g.Count() }).ToListAsync(),
-    feedbackByType = await db.Feedback.GroupBy(x => x.Type).Select(g => new { type = g.Key, count = g.Count() }).ToListAsync()
-}));
+api.MapGet("/audit-events", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+    return (IResult)Results.Ok(await db.AuditEvents.AsNoTracking().Where(x => x.OrganizationCode == organizationCode)
+        .OrderByDescending(x => x.OccurredAt).Take(100).ToListAsync());
+});
+api.MapGet("/reports", async (ClaimsPrincipal principal, AppDb db) => {
+    var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+    if (organizationId is null) return (IResult)Results.Forbid();
+    var organizationRfqs = db.Rfqs.Where(x => x.OrganizationId == organizationId);
+    var closedRfqCount = await organizationRfqs.CountAsync(x => x.Deadline <= DateTime.UtcNow);
+    var respondedClosedRfqCount = await organizationRfqs.CountAsync(x => x.Deadline <= DateTime.UtcNow && db.Offers.Any(o => o.OrganizationId == organizationId && o.RfqCode == x.Code));
+    var purchaseHistory = db.PurchaseHistory.Where(x => x.OrganizationId == organizationId);
+    var claims = db.EvidenceClaims.Where(x => x.OrganizationId == organizationId);
+    var claimCount = await claims.CountAsync();
+    var claimsWithDocuments = await claims.CountAsync(c => db.EvidenceDocuments.Any(d => d.ClaimId == c.Id));
+    return (IResult)Results.Ok(new {
+        users = await db.UserOrganizationMemberships.CountAsync(x => x.OrganizationId == organizationId && x.IsActive),
+        companies = await db.Companies.CountAsync(), suppliers = await db.Suppliers.CountAsync(), products = await db.Products.CountAsync(),
+        requirements = await db.Requirements.CountAsync(x => x.OrganizationId == organizationId),
+        rfqs = await organizationRfqs.CountAsync(), offers = await db.Offers.CountAsync(x => x.OrganizationId == organizationId),
+        feedback = await db.Feedback.CountAsync(x => x.OrganizationId == organizationId),
+        completedPurchases = await purchaseHistory.CountAsync(),
+        confirmedPurchaseValue = await purchaseHistory.Select(x => (decimal?)(x.UnitPrice * x.Quantity)).SumAsync() ?? 0m,
+        closedRfqs = closedRfqCount, respondedClosedRfqs = respondedClosedRfqCount,
+        rfqResponseRate = closedRfqCount == 0 ? (decimal?)null : Math.Round(respondedClosedRfqCount * 100m / closedRfqCount, 1),
+        evidenceClaims = claimCount, claimsWithDocuments,
+        evidenceDocumentCoverage = claimCount == 0 ? (decimal?)null : Math.Round(claimsWithDocuments * 100m / claimCount, 1),
+        claimsVerifiedByBuyer = await claims.CountAsync(x => x.Status == "VerifiedByBuyer"),
+        evidenceByStatus = await claims.GroupBy(x => x.Status).Select(g => new { status = g.Key, count = g.Count() }).ToListAsync(),
+        feedbackByType = await db.Feedback.Where(x => x.OrganizationId == organizationId).GroupBy(x => x.Type).Select(g => new { type = g.Key, count = g.Count() }).ToListAsync()
+    });
+});
 
 app.MapEvidenceEndpoints();
 

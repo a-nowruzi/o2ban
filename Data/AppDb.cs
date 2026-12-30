@@ -30,16 +30,22 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<AppUser>().HasIndex(x => x.Username).IsUnique();
         b.Entity<Supplier>().Property(x => x.Phone).HasMaxLength(40);
         b.Entity<PurchaseHistory>().HasIndex(x => new { x.ProductId, x.PurchasedAt });
+        b.Entity<PurchaseHistory>().HasIndex(x => new { x.OrganizationId, x.ProductId, x.PurchasedAt });
+        b.Entity<PurchaseHistory>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PurchaseHistory>().Property(x => x.UnitPrice).HasPrecision(18, 2);
         b.Entity<PurchaseHistory>().Property(x => x.Quantity).HasPrecision(18, 2);
         b.Entity<PurchaseHistory>().Property(x => x.Unit).HasMaxLength(60).IsRequired();
         b.Entity<PurchaseHistory>().Property(x => x.Currency).HasMaxLength(12).IsRequired();
         b.Entity<PurchaseHistory>().Property(x => x.ConfirmationReference).HasMaxLength(180);
         b.Entity<PurchaseRequirement>().Property(x => x.Brand).HasMaxLength(180);
+        b.Entity<PurchaseRequirement>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        b.Entity<PurchaseRequirement>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PurchaseHistory>().Property(x => x.ConfirmedBy).HasMaxLength(180).IsRequired();
         b.Entity<PurchaseHistory>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PurchaseHistory>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Offer>().HasIndex(x => x.ProductId);
+        b.Entity<Offer>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        b.Entity<Offer>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Offer>().Property(x => x.ProductDescription).HasMaxLength(1000);
         b.Entity<Offer>().Property(x => x.Unit).HasMaxLength(60).IsRequired();
         b.Entity<LookupOption>().HasIndex(x => new { x.Group, x.Value }).IsUnique();
@@ -54,10 +60,16 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<Supplier>().Property(x => x.EvidenceStatus).HasMaxLength(60).IsRequired();
         b.Entity<Product>().HasIndex(x => x.Code).IsUnique();
         b.Entity<Rfq>().HasIndex(x => x.Code).IsUnique();
+        b.Entity<Rfq>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        b.Entity<Rfq>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PurchaseRequirement>().Property(x => x.Quantity).HasPrecision(18, 2);
         b.Entity<Offer>().Property(x => x.UnitPrice).HasPrecision(18, 2);
         b.Entity<Offer>().Property(x => x.Quantity).HasPrecision(18, 2);
         b.Entity<Company>().Property(x => x.Name).HasMaxLength(180).IsRequired();
+        b.Entity<Feedback>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        b.Entity<Feedback>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Evidence>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        b.Entity<Evidence>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
 
         // v0.5: explicit, indexed relationships. No destructive changes to v0.4 tables.
         b.Entity<Organization>().HasIndex(x => x.Code).IsUnique();
@@ -113,5 +125,6 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<AuditEvent>().Property(x => x.OrganizationCode).HasMaxLength(80);
         b.Entity<AuditEvent>().HasIndex(x => new { x.EntityType, x.EntityId, x.OccurredAt });
         b.Entity<AuditEvent>().HasIndex(x => x.OccurredAt);
+        b.Entity<AuditEvent>().HasIndex(x => new { x.OrganizationCode, x.OccurredAt });
     }
 }

@@ -15,7 +15,7 @@ assert 'x.Currency == "IRR"' in program
 assert "productIds.Contains(x.ProductId)" not in program
 assert "db.Offers.Any(o => o.ProductId == x.ProductId)" in program
 assert 'x.Unit, x.Currency' in program
-assert 'schemaVersion = "0.5.2"' in program
+assert 'schemaVersion = "0.6.0"' in program
 assert "PurchaseHistories" in initializer and "PurchaseHistory" in initializer
 assert "ALTER TABLE `Requirements` ADD COLUMN IF NOT EXISTS `Brand`" in initializer
 assert "شماره تماس تأمین‌کننده" in ui
