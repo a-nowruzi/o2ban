@@ -1,6 +1,9 @@
 using System.Security.Claims;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Http.Features;
 using O2Ban.ValidationWorkspace.Data;
 using O2Ban.ValidationWorkspace.Models;
 
@@ -27,7 +30,9 @@ public static class EvidenceEndpoints
             if (organizationId is null) return (IResult)Results.Forbid();
             var claim = await db.EvidenceClaims.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id && x.OrganizationId == organizationId);
             if (claim is null) return (IResult)Results.NotFound();
-            var documents = await db.EvidenceDocuments.AsNoTracking().Where(x => x.ClaimId == id).ToListAsync();
+            var documents = await db.EvidenceDocuments.AsNoTracking().Where(x => x.ClaimId == id)
+                .Select(x => new { x.Id, x.ClaimId, x.OriginalFileName, x.Sha256, x.MediaType, x.FileSizeBytes, x.Issuer, x.IssuedAt, x.ExpiresAt, x.Status, x.UploadedBy, x.CreatedAt })
+                .ToListAsync();
             var reviews = await db.VerificationReviews.AsNoTracking().Where(x => x.ClaimId == id)
                 .OrderByDescending(x => x.ReviewedAt).ToListAsync();
             return (IResult)Results.Ok(new { claim, documents, reviews });
@@ -35,6 +40,7 @@ public static class EvidenceEndpoints
 
         group.MapPost("/", async (CreateClaimRequest request, ClaimsPrincipal principal, AppDb db) =>
         {
+            if (!await OrganizationAccess.HasAnyRoleAsync(principal, db, "OrgAdmin", "ProcurementManager", "ProcurementExpert")) return (IResult)Results.Forbid();
             if (request.SupplierId <= 0 || string.IsNullOrWhiteSpace(request.Subject) || string.IsNullOrWhiteSpace(request.Value))
                 return (IResult)Results.BadRequest(new { message = "تأمین‌کننده، موضوع ادعا و مقدار ادعا الزامی است." });
             if (request.Subject.Length > 240 || request.Value.Length > 2000 ||
@@ -84,17 +90,20 @@ public static class EvidenceEndpoints
 
         group.MapPost("/{id:int}/reviews", async (int id, CreateReviewRequest request, ClaimsPrincipal principal, AppDb db) =>
         {
+            if (!await OrganizationAccess.HasAnyRoleAsync(principal, db, "OrgAdmin", "ProcurementManager", "TechnicalReviewer", "Auditor")) return (IResult)Results.Forbid();
             var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
             if (organizationId is null) return (IResult)Results.Forbid();
             var claim = await db.EvidenceClaims.FirstOrDefaultAsync(x => x.Id == id && x.OrganizationId == organizationId);
             if (claim is null) return (IResult)Results.NotFound();
+            var reviewer = principal.Identity?.Name ?? "unknown";
+            if (string.Equals(claim.CreatedBy, reviewer, StringComparison.OrdinalIgnoreCase))
+                return (IResult)Results.Forbid();
             var allowed = new[] { "VerifiedByBuyer", "NeedsMoreInformation", "Disputed", "Rejected" };
             if (!allowed.Contains(request.Decision))
                 return (IResult)Results.BadRequest(new { message = "تصمیم اعتبارسنجی معتبر نیست." });
             if (string.IsNullOrWhiteSpace(request.Scope) || request.Scope.Length > 500 || (request.Notes?.Length ?? 0) > 2000)
                 return (IResult)Results.BadRequest(new { message = "محدوده اعتبارسنجی الزامی است و طول فیلدها باید مجاز باشد." });
 
-            var reviewer = principal.Identity?.Name ?? "unknown";
             var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
             var review = new VerificationReview
             {
@@ -118,6 +127,7 @@ public static class EvidenceEndpoints
 
         group.MapPost("/{id:int}/documents/metadata", async (int id, CreateDocumentMetadataRequest request, ClaimsPrincipal principal, AppDb db) =>
         {
+            if (!await OrganizationAccess.HasAnyRoleAsync(principal, db, "OrgAdmin", "ProcurementManager", "ProcurementExpert")) return (IResult)Results.Forbid();
             var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
             if (organizationId is null) return (IResult)Results.Forbid();
             if (!await db.EvidenceClaims.AnyAsync(x => x.Id == id && x.OrganizationId == organizationId)) return (IResult)Results.NotFound();
@@ -155,7 +165,96 @@ public static class EvidenceEndpoints
             return (IResult)Results.Created($"/api/evidence-claims/{id}", document);
         });
 
+        group.MapPost("/{id:int}/documents", async (int id, HttpRequest httpRequest, ClaimsPrincipal principal, AppDb db) =>
+        {
+            if (!await OrganizationAccess.HasAnyRoleAsync(principal, db, "OrgAdmin", "ProcurementManager", "ProcurementExpert")) return (IResult)Results.Forbid();
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+            if (organizationId is null) return (IResult)Results.Forbid();
+            var claim = await db.EvidenceClaims.FirstOrDefaultAsync(x => x.Id == id && x.OrganizationId == organizationId);
+            if (claim is null) return (IResult)Results.NotFound();
+            if (!httpRequest.HasFormContentType) return (IResult)Results.BadRequest(new { message = "فرم بارگذاری سند معتبر نیست." });
+            const long maximumRequestBytes = 11 * 1024 * 1024;
+            var requestBodyLimit = httpRequest.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (requestBodyLimit is { IsReadOnly: false }) requestBodyLimit.MaxRequestBodySize = maximumRequestBytes;
+            if (httpRequest.ContentLength > maximumRequestBytes)
+                return (IResult)Results.BadRequest(new { message = "اندازهٔ درخواست از حد مجاز بارگذاری بیشتر است." });
+            var form = await httpRequest.ReadFormAsync();
+            var file = form.Files.GetFile("file");
+            if (file is null || file.Length <= 0 || file.Length > 10 * 1024 * 1024)
+                return (IResult)Results.BadRequest(new { message = "یک فایل PDF یا تصویر حداکثر ۱۰ مگابایت انتخاب کنید." });
+            var fileName = Path.GetFileName(file.FileName).Trim();
+            if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > 255)
+                return (IResult)Results.BadRequest(new { message = "نام فایل معتبر نیست." });
+            await using var memory = new MemoryStream();
+            await file.CopyToAsync(memory, httpRequest.HttpContext.RequestAborted);
+            var content = memory.ToArray();
+            var contentType = DetectAllowedContentType(content);
+            if (contentType is null)
+                return (IResult)Results.BadRequest(new { message = "محتوای فایل باید PDF، PNG یا JPEG معتبر باشد." });
+
+            DateTime? issuedAt = null;
+            DateTime? expiresAt = null;
+            var issuerText = form["issuer"].ToString().Trim();
+            var issuedText = form["issuedAt"].ToString();
+            var expiresText = form["expiresAt"].ToString();
+            if (!string.IsNullOrWhiteSpace(issuedText))
+            {
+                if (!DateTime.TryParse(issuedText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var issued))
+                    return (IResult)Results.BadRequest(new { message = "تاریخ صدور سند معتبر نیست." });
+                issuedAt = issued;
+            }
+            if (!string.IsNullOrWhiteSpace(expiresText))
+            {
+                if (!DateTime.TryParse(expiresText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires))
+                    return (IResult)Results.BadRequest(new { message = "تاریخ انقضای سند معتبر نیست." });
+                expiresAt = expires;
+            }
+            if (issuedAt.HasValue && issuedAt.Value > DateTime.UtcNow.AddDays(1) || expiresAt.HasValue && issuedAt.HasValue && expiresAt.Value < issuedAt.Value)
+                return (IResult)Results.BadRequest(new { message = "تاریخ صدور یا انقضای سند معتبر نیست." });
+            var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+            var document = new EvidenceDocument
+            {
+                ClaimId = id, OriginalFileName = fileName, StorageKey = Guid.NewGuid().ToString("N"),
+                Sha256 = hash, MediaType = contentType, FileSizeBytes = content.LongLength, FileContent = content,
+                Issuer = string.IsNullOrWhiteSpace(issuerText) ? null : issuerText[..Math.Min(180, issuerText.Length)],
+                IssuedAt = issuedAt, ExpiresAt = expiresAt, Status = "Stored",
+                UploadedBy = principal.Identity?.Name ?? "unknown", CreatedAt = DateTime.UtcNow
+            };
+            var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+            await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+            {
+                db.EvidenceDocuments.Add(document);
+                await db.SaveChangesAsync();
+                db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("EvidenceDocument", document.Id.ToString(), "FileStored",
+                    document.UploadedBy, JsonSerializer.Serialize(new { document.ClaimId, document.Sha256, document.FileSizeBytes, document.MediaType }), organizationCode));
+                await db.SaveChangesAsync();
+            });
+            return (IResult)Results.Created($"/api/evidence-claims/{id}/documents/{document.Id}", new
+            {
+                document.Id, document.ClaimId, document.OriginalFileName, document.Sha256, document.MediaType,
+                document.FileSizeBytes, document.Issuer, document.IssuedAt, document.ExpiresAt, document.Status, document.CreatedAt
+            });
+        });
+
+        group.MapGet("/{id:int}/documents/{documentId:int}/download", async (int id, int documentId, ClaimsPrincipal principal, AppDb db) =>
+        {
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+            if (organizationId is null) return (IResult)Results.Forbid();
+            var document = await db.EvidenceDocuments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == documentId && x.ClaimId == id &&
+                db.EvidenceClaims.Any(c => c.Id == x.ClaimId && c.OrganizationId == organizationId));
+            if (document?.FileContent is null) return (IResult)Results.NotFound();
+            return (IResult)Results.File(document.FileContent, document.MediaType, document.OriginalFileName);
+        });
+
         return endpoints;
+    }
+
+    private static string? DetectAllowedContentType(byte[] content)
+    {
+        if (content.Length >= 5 && content[0] == 0x25 && content[1] == 0x50 && content[2] == 0x44 && content[3] == 0x46 && content[4] == 0x2D) return "application/pdf";
+        if (content.Length >= 8 && content.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) return "image/png";
+        if (content.Length >= 3 && content[0] == 0xFF && content[1] == 0xD8 && content[2] == 0xFF) return "image/jpeg";
+        return null;
     }
 
 }

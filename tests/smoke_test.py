@@ -49,7 +49,7 @@ else:
 check("Persian RTL web application loads", lambda: request("/"))
 check("liveness", lambda: request("/health/live"))
 _, readiness = request("/health/ready")
-assert readiness.get("schemaVersion") == "0.6.0", readiness
+assert readiness.get("schemaVersion") == "0.7.0", readiness
 check("MariaDB readiness, schema version and seeded lookup integrity", lambda: None)
 check("login with seeded expert", lambda: request("/api/auth/login", "POST", {"username":"expert1","password":"O2ban@2026"}))
 _, lookups = request("/api/lookups")
@@ -134,6 +134,8 @@ _, no_history = request(f"/api/products/{created_product['id']}/last-purchase")
 assert no_history.get("hasHistory") is False, no_history
 check("offer alone does not create a completed-purchase record", lambda: None)
 
+# The legacy direct purchase-confirmation endpoint is finance/admin only.
+request("/api/auth/login", "POST", {"username":"admin","password":"O2ban@2026"})
 # Two completed purchases from different suppliers prove that lookup is global by product, not supplier.
 prior = (datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
 latest_date = (datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
@@ -147,6 +149,7 @@ matching_offer = next(x for x in offers_after_history if x["rfqCode"] == rfq["co
 assert float(matching_offer["latestPurchasePrice"]) == 11000 and matching_offer["latestPurchaseSupplier"] == initial_suppliers[0]["name"], matching_offer
 check("latest confirmed purchase is selected across suppliers and shown beside offer", lambda: None)
 
+request("/api/auth/login", "POST", {"username":"expert1","password":"O2ban@2026"})
 evidence = {"supplierName":supplier["name"],"claim":"توان تأمین کالای آزمون","source":"اظهار شرکت",
     "status":"اعلام‌شده","notes":"شاهد آزمایشی"}
 request("/api/evidence", "POST", evidence, expected=(201,)); check("evidence insert", lambda: None)
@@ -187,6 +190,7 @@ assert claim_detail["claim"]["status"] == "Submitted"
 check("v0.5 claim detail and history endpoint", lambda: None)
 
 review_payload = {"decision":"NeedsMoreInformation","scope":"آزمون API؛ بدون اعتبارسنجی واقعی","notes":"رکورد آزمایشی smoke test"}
+request("/api/auth/login", "POST", {"username":"admin","password":"O2ban@2026"})
 request(f"/api/evidence-claims/{claim_id}/reviews", "POST", review_payload, expected=(201,))
 _, claim_detail = request(f"/api/evidence-claims/{claim_id}")
 assert len(claim_detail["reviews"]) >= 1

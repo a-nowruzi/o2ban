@@ -20,3 +20,4 @@ img,svg,canvas{max-width:100%}
   .modal-card{width:100%;max-width:100%;overflow:auto}
   .field input,.field select,.field textarea{width:100%;min-width:0}
 }
+.workflow-list{display:grid;gap:14px;margin-top:16px}.workflow-order{border-inline-start:3px solid #2f7c72}.workflow-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.workflow-child{gap:12px;align-items:center;flex-wrap:wrap;border-top:1px solid #e8edf0;padding:10px 0}.workflow-child>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.workflow-child small,.mini-item small{display:block;color:#718096;margin-top:3px}.workflow-child .tag{white-space:nowrap}#workflowAction,#networkAction,#trustAction{margin-top:14px}.field input[type=file]{padding:10px;background:#fff}

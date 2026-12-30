@@ -23,6 +23,12 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<EvidenceDocument> EvidenceDocuments => Set<EvidenceDocument>();
     public DbSet<VerificationReview> VerificationReviews => Set<VerificationReview>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<PurchaseOrder> PurchaseOrders => Set<PurchaseOrder>();
+    public DbSet<DeliveryReceipt> DeliveryReceipts => Set<DeliveryReceipt>();
+    public DbSet<PurchaseInvoice> PurchaseInvoices => Set<PurchaseInvoice>();
+    public DbSet<InventorySnapshot> InventorySnapshots => Set<InventorySnapshot>();
+    public DbSet<SupplierRelationship> SupplierRelationships => Set<SupplierRelationship>();
+    public DbSet<RfqInvitation> RfqInvitations => Set<RfqInvitation>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -46,6 +52,9 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<Offer>().HasIndex(x => x.ProductId);
         b.Entity<Offer>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
         b.Entity<Offer>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Offer>().HasOne<Rfq>().WithMany().HasForeignKey(x => x.RfqId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Offer>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Offer>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Offer>().Property(x => x.ProductDescription).HasMaxLength(1000);
         b.Entity<Offer>().Property(x => x.Unit).HasMaxLength(60).IsRequired();
         b.Entity<LookupOption>().HasIndex(x => new { x.Group, x.Value }).IsUnique();
@@ -62,6 +71,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<Rfq>().HasIndex(x => x.Code).IsUnique();
         b.Entity<Rfq>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
         b.Entity<Rfq>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<Rfq>().HasOne<PurchaseRequirement>().WithMany().HasForeignKey(x => x.RequirementId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PurchaseRequirement>().Property(x => x.Quantity).HasPrecision(18, 2);
         b.Entity<Offer>().Property(x => x.UnitPrice).HasPrecision(18, 2);
         b.Entity<Offer>().Property(x => x.Quantity).HasPrecision(18, 2);
@@ -109,6 +119,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<EvidenceDocument>().Property(x => x.MediaType).HasMaxLength(180).IsRequired();
         b.Entity<EvidenceDocument>().Property(x => x.Issuer).HasMaxLength(180);
         b.Entity<EvidenceDocument>().Property(x => x.Status).HasMaxLength(40).IsRequired();
+        b.Entity<EvidenceDocument>().Property(x => x.FileContent).HasColumnType("mediumblob");
         b.Entity<EvidenceDocument>().Property(x => x.UploadedBy).HasMaxLength(180).IsRequired();
         b.Entity<EvidenceDocument>().HasIndex(x => x.Sha256);
         b.Entity<EvidenceDocument>().HasOne<EvidenceClaim>().WithMany().HasForeignKey(x => x.ClaimId).OnDelete(DeleteBehavior.Restrict);
@@ -126,5 +137,84 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<AuditEvent>().HasIndex(x => new { x.EntityType, x.EntityId, x.OccurredAt });
         b.Entity<AuditEvent>().HasIndex(x => x.OccurredAt);
         b.Entity<AuditEvent>().HasIndex(x => new { x.OrganizationCode, x.OccurredAt });
+
+        b.Entity<PurchaseOrder>().HasIndex(x => new { x.OrganizationId, x.Code }).IsUnique();
+        b.Entity<PurchaseOrder>().HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        b.Entity<PurchaseOrder>().HasIndex(x => x.OfferId);
+        b.Entity<PurchaseOrder>().Property(x => x.Code).HasMaxLength(60).IsRequired();
+        b.Entity<PurchaseOrder>().Property(x => x.Quantity).HasPrecision(18, 2);
+        b.Entity<PurchaseOrder>().Property(x => x.UnitPrice).HasPrecision(18, 2);
+        b.Entity<PurchaseOrder>().Property(x => x.Unit).HasMaxLength(60).IsRequired();
+        b.Entity<PurchaseOrder>().Property(x => x.Currency).HasMaxLength(12).IsRequired();
+        b.Entity<PurchaseOrder>().Property(x => x.Status).HasMaxLength(40).IsRequired();
+        b.Entity<PurchaseOrder>().Property(x => x.SelectionReason).HasMaxLength(2000).IsRequired();
+        b.Entity<PurchaseOrder>().Property(x => x.CreatedBy).HasMaxLength(180).IsRequired();
+        b.Entity<PurchaseOrder>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseOrder>().HasOne<PurchaseRequirement>().WithMany().HasForeignKey(x => x.RequirementId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseOrder>().HasOne<Rfq>().WithMany().HasForeignKey(x => x.RfqId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseOrder>().HasOne<Offer>().WithMany().HasForeignKey(x => x.OfferId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseOrder>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<DeliveryReceipt>().HasIndex(x => new { x.OrganizationId, x.PurchaseOrderId, x.ReceivedAt });
+        b.Entity<DeliveryReceipt>().Property(x => x.DeliveredQuantity).HasPrecision(18, 2);
+        b.Entity<DeliveryReceipt>().Property(x => x.AcceptedQuantity).HasPrecision(18, 2);
+        b.Entity<DeliveryReceipt>().Property(x => x.RejectedQuantity).HasPrecision(18, 2);
+        b.Entity<DeliveryReceipt>().Property(x => x.Reference).HasMaxLength(180).IsRequired();
+        b.Entity<DeliveryReceipt>().Property(x => x.InspectionStatus).HasMaxLength(40).IsRequired();
+        b.Entity<DeliveryReceipt>().Property(x => x.Notes).HasMaxLength(2000).IsRequired();
+        b.Entity<DeliveryReceipt>().Property(x => x.RecordedBy).HasMaxLength(180).IsRequired();
+        b.Entity<DeliveryReceipt>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<DeliveryReceipt>().HasOne<PurchaseOrder>().WithMany().HasForeignKey(x => x.PurchaseOrderId).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<PurchaseInvoice>().HasIndex(x => new { x.OrganizationId, x.SupplierId, x.InvoiceNumber }).IsUnique();
+        b.Entity<PurchaseInvoice>().Property(x => x.InvoiceNumber).HasMaxLength(120).IsRequired();
+        b.Entity<PurchaseInvoice>().Property(x => x.NetAmount).HasPrecision(18, 2);
+        b.Entity<PurchaseInvoice>().Property(x => x.InvoicedQuantity).HasPrecision(18, 2);
+        b.Entity<PurchaseInvoice>().Property(x => x.TaxAmount).HasPrecision(18, 2);
+        b.Entity<PurchaseInvoice>().Property(x => x.TotalAmount).HasPrecision(18, 2);
+        b.Entity<PurchaseInvoice>().Property(x => x.Currency).HasMaxLength(12).IsRequired();
+        b.Entity<PurchaseInvoice>().Property(x => x.MatchStatus).HasMaxLength(40).IsRequired();
+        b.Entity<PurchaseInvoice>().Property(x => x.Notes).HasMaxLength(2000).IsRequired();
+        b.Entity<PurchaseInvoice>().Property(x => x.RecordedBy).HasMaxLength(180).IsRequired();
+        b.Entity<PurchaseInvoice>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseInvoice>().HasOne<PurchaseOrder>().WithMany().HasForeignKey(x => x.PurchaseOrderId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseInvoice>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseInvoice>().HasOne<DeliveryReceipt>().WithMany().HasForeignKey(x => x.DeliveryReceiptId).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<InventorySnapshot>().HasIndex(x => new { x.OrganizationId, x.SupplierId, x.ProductId, x.ReportedAt });
+        b.Entity<InventorySnapshot>().Property(x => x.QuantityOnHand).HasPrecision(18, 2);
+        b.Entity<InventorySnapshot>().Property(x => x.QuantityReserved).HasPrecision(18, 2);
+        b.Entity<InventorySnapshot>().Property(x => x.QuantityBlocked).HasPrecision(18, 2);
+        b.Entity<InventorySnapshot>().Property(x => x.SourceType).HasMaxLength(60).IsRequired();
+        b.Entity<InventorySnapshot>().Property(x => x.SourceReference).HasMaxLength(500).IsRequired();
+        b.Entity<InventorySnapshot>().Property(x => x.VerificationStatus).HasMaxLength(40).IsRequired();
+        b.Entity<InventorySnapshot>().Property(x => x.ReportedBy).HasMaxLength(180).IsRequired();
+        b.Entity<InventorySnapshot>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<InventorySnapshot>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<InventorySnapshot>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<SupplierRelationship>().HasIndex(x => new { x.OrganizationId, x.FromSupplierId, x.ToSupplierId, x.ProductId });
+        b.Entity<SupplierRelationship>().Property(x => x.RelationshipType).HasMaxLength(60).IsRequired();
+        b.Entity<SupplierRelationship>().Property(x => x.SourceType).HasMaxLength(60).IsRequired();
+        b.Entity<SupplierRelationship>().Property(x => x.SourceReference).HasMaxLength(500).IsRequired();
+        b.Entity<SupplierRelationship>().Property(x => x.Status).HasMaxLength(40).IsRequired();
+        b.Entity<SupplierRelationship>().Property(x => x.ReviewScope).HasMaxLength(500);
+        b.Entity<SupplierRelationship>().Property(x => x.ReviewedBy).HasMaxLength(180);
+        b.Entity<SupplierRelationship>().Property(x => x.CreatedBy).HasMaxLength(180).IsRequired();
+        b.Entity<SupplierRelationship>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<SupplierRelationship>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.FromSupplierId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<SupplierRelationship>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.ToSupplierId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<SupplierRelationship>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<RfqInvitation>().HasIndex(x => new { x.RfqId, x.SupplierId }).IsUnique();
+        b.Entity<RfqInvitation>().HasIndex(x => new { x.OrganizationId, x.Status, x.InvitedAt });
+        b.Entity<RfqInvitation>().Property(x => x.Status).HasMaxLength(40).IsRequired();
+        b.Entity<RfqInvitation>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<RfqInvitation>().HasOne<Rfq>().WithMany().HasForeignKey(x => x.RfqId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<RfqInvitation>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+
+        b.Entity<PurchaseHistory>().HasOne<PurchaseOrder>().WithMany().HasForeignKey(x => x.PurchaseOrderId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseHistory>().HasOne<DeliveryReceipt>().WithMany().HasForeignKey(x => x.DeliveryReceiptId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<PurchaseHistory>().HasIndex(x => x.DeliveryReceiptId).IsUnique();
     }
 }
