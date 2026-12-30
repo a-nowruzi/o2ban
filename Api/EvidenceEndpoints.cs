@@ -66,18 +66,19 @@ public static class EvidenceEndpoints
             };
             var organizationCode = await db.Organizations.Where(x => x.Id == organizationId.Value)
                 .Select(x => x.Code).SingleAsync();
-            await using var transaction = await db.Database.BeginTransactionAsync();
-            db.EvidenceClaims.Add(claim);
-            await db.SaveChangesAsync();
-            db.AuditEvents.Add(new AuditEvent
+            await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
             {
-                EntityType = "EvidenceClaim", EntityId = claim.Id.ToString(), Action = "Created",
-                Actor = claim.CreatedBy, OrganizationCode = organizationCode,
-                DetailsJson = JsonSerializer.Serialize(new { claim.SupplierId, claim.ClaimType, claim.Subject }),
-                OccurredAt = DateTime.UtcNow
+                db.EvidenceClaims.Add(claim);
+                await db.SaveChangesAsync();
+                db.AuditEvents.Add(new AuditEvent
+                {
+                    EntityType = "EvidenceClaim", EntityId = claim.Id.ToString(), Action = "Created",
+                    Actor = claim.CreatedBy, OrganizationCode = organizationCode,
+                    DetailsJson = JsonSerializer.Serialize(new { claim.SupplierId, claim.ClaimType, claim.Subject }),
+                    OccurredAt = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync();
             });
-            await db.SaveChangesAsync();
-            await transaction.CommitAsync();
             return (IResult)Results.Created($"/api/evidence-claims/{claim.Id}", claim);
         });
 
@@ -101,16 +102,17 @@ public static class EvidenceEndpoints
                 Reviewer = reviewer, Notes = request.Notes?.Trim() ?? "", ReviewedAt = DateTime.UtcNow
             };
             claim.Status = request.Decision;
-            await using var transaction = await db.Database.BeginTransactionAsync();
-            db.VerificationReviews.Add(review);
-            db.AuditEvents.Add(new AuditEvent
+            await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
             {
-                EntityType = "EvidenceClaim", EntityId = id.ToString(), Action = "VerificationReviewed",
-                Actor = reviewer, OrganizationCode = organizationCode, DetailsJson = JsonSerializer.Serialize(new { request.Decision, Scope = request.Scope }),
-                OccurredAt = DateTime.UtcNow
+                db.VerificationReviews.Add(review);
+                db.AuditEvents.Add(new AuditEvent
+                {
+                    EntityType = "EvidenceClaim", EntityId = id.ToString(), Action = "VerificationReviewed",
+                    Actor = reviewer, OrganizationCode = organizationCode, DetailsJson = JsonSerializer.Serialize(new { request.Decision, Scope = request.Scope }),
+                    OccurredAt = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync();
             });
-            await db.SaveChangesAsync();
-            await transaction.CommitAsync();
             return (IResult)Results.Created($"/api/evidence-claims/{id}/reviews/{review.Id}", review);
         });
 
@@ -138,17 +140,18 @@ public static class EvidenceEndpoints
                 Status = "MetadataOnly",
                 UploadedBy = principal.Identity?.Name ?? "unknown", CreatedAt = DateTime.UtcNow
             };
-            await using var transaction = await db.Database.BeginTransactionAsync();
-            db.EvidenceDocuments.Add(document);
-            await db.SaveChangesAsync();
-            db.AuditEvents.Add(new AuditEvent
+            await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
             {
-                EntityType = "EvidenceDocument", EntityId = document.Id.ToString(), Action = "MetadataRegistered",
-                Actor = document.UploadedBy, OrganizationCode = organizationCode, DetailsJson = JsonSerializer.Serialize(new { document.ClaimId, document.Sha256, document.FileSizeBytes }),
-                OccurredAt = DateTime.UtcNow
+                db.EvidenceDocuments.Add(document);
+                await db.SaveChangesAsync();
+                db.AuditEvents.Add(new AuditEvent
+                {
+                    EntityType = "EvidenceDocument", EntityId = document.Id.ToString(), Action = "MetadataRegistered",
+                    Actor = document.UploadedBy, OrganizationCode = organizationCode, DetailsJson = JsonSerializer.Serialize(new { document.ClaimId, document.Sha256, document.FileSizeBytes }),
+                    OccurredAt = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync();
             });
-            await db.SaveChangesAsync();
-            await transaction.CommitAsync();
             return (IResult)Results.Created($"/api/evidence-claims/{id}", document);
         });
 

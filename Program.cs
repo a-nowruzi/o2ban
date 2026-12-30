@@ -210,10 +210,12 @@ api.MapPost("/requirements", async (PurchaseRequirement x, ClaimsPrincipal p, Ap
         return (IResult)Results.BadRequest(new { message = "اولویت درخواست معتبر نیست." });
     x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow; x.CreatedBy = p.Identity?.Name ?? "کاربر"; x.Status = "جدید";
     var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
-    await using var transaction = await db.Database.BeginTransactionAsync();
-    db.Requirements.Add(x); await db.SaveChangesAsync();
-    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("PurchaseRequirement", x.Id.ToString(), "Created", x.CreatedBy, JsonSerializer.Serialize(new { x.Title, x.Category, x.Quantity, x.Unit }), organizationCode));
-    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+    {
+        db.Requirements.Add(x); await db.SaveChangesAsync();
+        db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("PurchaseRequirement", x.Id.ToString(), "Created", x.CreatedBy, JsonSerializer.Serialize(new { x.Title, x.Category, x.Quantity, x.Unit }), organizationCode));
+        await db.SaveChangesAsync();
+    });
     return Results.Created($"/api/requirements/{x.Id}", x);
 });
 api.MapGet("/matches/{requirementId:int}", async (int requirementId, ClaimsPrincipal principal, AppDb db) => {
@@ -249,10 +251,12 @@ api.MapPost("/rfqs", async (Rfq x, ClaimsPrincipal p, AppDb db) => {
     x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow; x.CreatedBy = p.Identity?.Name ?? "کاربر"; x.Status = "در انتظار پیشنهاد"; if (string.IsNullOrWhiteSpace(x.Code)) x.Code = $"RFQ-{DateTime.UtcNow:yyMMddHHmmss}";
     if (await db.Rfqs.AnyAsync(r => r.Code == x.Code)) return (IResult)Results.Conflict(new { message = "کد RFQ تکراری است." });
     var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
-    await using var transaction = await db.Database.BeginTransactionAsync();
-    db.Rfqs.Add(x); await db.SaveChangesAsync();
-    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Rfq", x.Id.ToString(), "Created", x.CreatedBy, JsonSerializer.Serialize(new { x.Code, x.Title, x.RequirementTitle }), organizationCode));
-    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+    {
+        db.Rfqs.Add(x); await db.SaveChangesAsync();
+        db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Rfq", x.Id.ToString(), "Created", x.CreatedBy, JsonSerializer.Serialize(new { x.Code, x.Title, x.RequirementTitle }), organizationCode));
+        await db.SaveChangesAsync();
+    });
     return Results.Created($"/api/rfqs/{x.Id}", x);
 });
 api.MapGet("/offers", async (ClaimsPrincipal principal, AppDb db) =>
@@ -312,10 +316,12 @@ api.MapPost("/purchase-history", async (PurchaseHistory x, ClaimsPrincipal p, Ap
     x.ConfirmedBy = p.Identity?.Name ?? "کاربر";
     x.ConfirmedAt = DateTime.UtcNow;
     var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
-    await using var transaction = await db.Database.BeginTransactionAsync();
-    db.PurchaseHistory.Add(x); await db.SaveChangesAsync();
-    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("PurchaseHistory", x.Id.ToString(), "Confirmed", x.ConfirmedBy, JsonSerializer.Serialize(new { x.ProductId, x.SupplierId, x.UnitPrice, x.Quantity, x.PurchasedAt, x.ConfirmationReference }), organizationCode));
-    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+    {
+        db.PurchaseHistory.Add(x); await db.SaveChangesAsync();
+        db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("PurchaseHistory", x.Id.ToString(), "Confirmed", x.ConfirmedBy, JsonSerializer.Serialize(new { x.ProductId, x.SupplierId, x.UnitPrice, x.Quantity, x.PurchasedAt, x.ConfirmationReference }), organizationCode));
+        await db.SaveChangesAsync();
+    });
     return (IResult)Results.Created($"/api/purchase-history/{x.Id}", new { x.Id, message = "سابقه خرید قطعی ثبت شد." });
 });
 api.MapPost("/offers", async (Offer x, ClaimsPrincipal principal, AppDb db) => {
@@ -333,10 +339,12 @@ api.MapPost("/offers", async (Offer x, ClaimsPrincipal principal, AppDb db) => {
     if (x.ValidUntil <= DateTime.UtcNow) return (IResult)Results.BadRequest(new { message = "تاریخ اعتبار پیشنهاد باید در آینده باشد." });
     x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow;
     var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
-    await using var transaction = await db.Database.BeginTransactionAsync();
-    db.Offers.Add(x); await db.SaveChangesAsync();
-    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Offer", x.Id.ToString(), "Submitted", principal.Identity?.Name ?? "کاربر", JsonSerializer.Serialize(new { x.RfqCode, x.SupplierName, x.ProductId, x.UnitPrice, x.Quantity }), organizationCode));
-    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+    {
+        db.Offers.Add(x); await db.SaveChangesAsync();
+        db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Offer", x.Id.ToString(), "Submitted", principal.Identity?.Name ?? "کاربر", JsonSerializer.Serialize(new { x.RfqCode, x.SupplierName, x.ProductId, x.UnitPrice, x.Quantity }), organizationCode));
+        await db.SaveChangesAsync();
+    });
     return Results.Created($"/api/offers/{x.Id}", x);
 });
 api.MapGet("/evidence", async (ClaimsPrincipal principal, AppDb db) => {
@@ -355,10 +363,12 @@ api.MapPost("/evidence", async (Evidence x, ClaimsPrincipal principal, AppDb db)
     if (!sources.Contains(x.Source) || !statuses.Contains(x.Status)) return (IResult)Results.BadRequest(new { message = "منبع یا وضعیت شواهد معتبر نیست." });
     x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow;
     var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
-    await using var transaction = await db.Database.BeginTransactionAsync();
-    db.Evidence.Add(x); await db.SaveChangesAsync();
-    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Evidence", x.Id.ToString(), "ClaimRecorded", principal.Identity?.Name ?? "کاربر", JsonSerializer.Serialize(new { x.SupplierName, x.Claim, x.Source, x.Status }), organizationCode));
-    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+    {
+        db.Evidence.Add(x); await db.SaveChangesAsync();
+        db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Evidence", x.Id.ToString(), "ClaimRecorded", principal.Identity?.Name ?? "کاربر", JsonSerializer.Serialize(new { x.SupplierName, x.Claim, x.Source, x.Status }), organizationCode));
+        await db.SaveChangesAsync();
+    });
     return (IResult)Results.Created($"/api/evidence/{x.Id}", x);
 });
 api.MapGet("/feedback", async (ClaimsPrincipal principal, AppDb db) => {
@@ -377,10 +387,12 @@ api.MapPost("/feedback", async (Feedback x, ClaimsPrincipal p, AppDb db) => {
     if (string.IsNullOrWhiteSpace(x.Description) || x.Description.Length < 10) return (IResult)Results.BadRequest(new { message = "شرح بازخورد باید حداقل ۱۰ نویسه باشد." });
     x.OrganizationId = organizationId.Value; x.CreatedAt = DateTime.UtcNow; x.UserName = p.Identity?.Name ?? "کاربر";
     var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
-    await using var transaction = await db.Database.BeginTransactionAsync();
-    db.Feedback.Add(x); await db.SaveChangesAsync();
-    db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Feedback", x.Id.ToString(), "Submitted", x.UserName, JsonSerializer.Serialize(new { x.Type, x.Module, x.Rating }), organizationCode));
-    await db.SaveChangesAsync(); await transaction.CommitAsync();
+    await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+    {
+        db.Feedback.Add(x); await db.SaveChangesAsync();
+        db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("Feedback", x.Id.ToString(), "Submitted", x.UserName, JsonSerializer.Serialize(new { x.Type, x.Module, x.Rating }), organizationCode));
+        await db.SaveChangesAsync();
+    });
     return (IResult)Results.Created($"/api/feedback/{x.Id}", x);
 });
 api.MapGet("/audit-events", async (ClaimsPrincipal principal, AppDb db) => {

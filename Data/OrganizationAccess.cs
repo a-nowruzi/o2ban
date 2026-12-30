@@ -22,6 +22,17 @@ public static class OrganizationAccess
         db.Organizations.Where(x => x.Id == organizationId && x.IsActive)
             .Select(x => x.Code).FirstOrDefaultAsync();
 
+    public static Task ExecuteInTransactionAsync(AppDb db, Func<Task> operation)
+    {
+        var strategy = db.Database.CreateExecutionStrategy();
+        return strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await operation();
+            await transaction.CommitAsync();
+        });
+    }
+
     public static AuditEvent CreateAuditEvent(string entityType, string entityId,
         string action, string actor, string? detailsJson = null, string? organizationCode = null) => new()
     {
