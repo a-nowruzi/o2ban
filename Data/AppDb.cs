@@ -181,7 +181,8 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<PurchaseInvoice>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<PurchaseInvoice>().HasOne<DeliveryReceipt>().WithMany().HasForeignKey(x => x.DeliveryReceiptId).OnDelete(DeleteBehavior.Restrict);
 
-        b.Entity<InventorySnapshot>().HasIndex(x => new { x.OrganizationId, x.SupplierId, x.ProductId, x.ReportedAt });
+        b.Entity<InventorySnapshot>().HasIndex(x => new { x.OrganizationId, x.SupplierId, x.ProductId, x.ReportedAt })
+            .HasDatabaseName("IX_InvSnap_Org_Supplier_Product_Reported");
         b.Entity<InventorySnapshot>().Property(x => x.QuantityOnHand).HasPrecision(18, 2);
         b.Entity<InventorySnapshot>().Property(x => x.QuantityReserved).HasPrecision(18, 2);
         b.Entity<InventorySnapshot>().Property(x => x.QuantityBlocked).HasPrecision(18, 2);
@@ -193,7 +194,8 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<InventorySnapshot>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<InventorySnapshot>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
 
-        b.Entity<SupplierRelationship>().HasIndex(x => new { x.OrganizationId, x.FromSupplierId, x.ToSupplierId, x.ProductId });
+        b.Entity<SupplierRelationship>().HasIndex(x => new { x.OrganizationId, x.FromSupplierId, x.ToSupplierId, x.ProductId })
+            .HasDatabaseName("IX_SuppRel_Org_From_To_Product");
         b.Entity<SupplierRelationship>().Property(x => x.RelationshipType).HasMaxLength(60).IsRequired();
         b.Entity<SupplierRelationship>().Property(x => x.SourceType).HasMaxLength(60).IsRequired();
         b.Entity<SupplierRelationship>().Property(x => x.SourceReference).HasMaxLength(500).IsRequired();

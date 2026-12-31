@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS `InventorySnapshots` (
   `QuantityOnHand` decimal(18,2) NOT NULL, `QuantityReserved` decimal(18,2) NOT NULL, `QuantityBlocked` decimal(18,2) NOT NULL,
   `ReportedAt` datetime(6) NOT NULL, `SourceType` varchar(60) NOT NULL, `SourceReference` varchar(500) NOT NULL,
   `VerificationStatus` varchar(40) NOT NULL, `ReportedBy` varchar(180) NOT NULL, `CreatedAt` datetime(6) NOT NULL,
-  PRIMARY KEY (`Id`), KEY `IX_InventorySnapshots_OrganizationId_SupplierId_ProductId_ReportedAt` (`OrganizationId`,`SupplierId`,`ProductId`,`ReportedAt`),
+  PRIMARY KEY (`Id`), KEY `IX_InvSnap_Org_Supplier_Product_Reported` (`OrganizationId`,`SupplierId`,`ProductId`,`ReportedAt`),
   CONSTRAINT `FK_InventorySnapshots_Organizations_OrganizationId` FOREIGN KEY (`OrganizationId`) REFERENCES `Organizations` (`Id`) ON DELETE RESTRICT,
   CONSTRAINT `FK_InventorySnapshots_Suppliers_SupplierId` FOREIGN KEY (`SupplierId`) REFERENCES `Suppliers` (`Id`) ON DELETE RESTRICT,
   CONSTRAINT `FK_InventorySnapshots_Products_ProductId` FOREIGN KEY (`ProductId`) REFERENCES `Products` (`Id`) ON DELETE RESTRICT
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS `SupplierRelationships` (
   `Status` varchar(40) NOT NULL, `ReviewScope` varchar(500) NULL, `ReviewedBy` varchar(180) NULL,
   `ReviewedAt` datetime(6) NULL, `ValidUntil` datetime(6) NULL, `CreatedBy` varchar(180) NOT NULL,
   `CreatedAt` datetime(6) NOT NULL, PRIMARY KEY (`Id`),
-  KEY `IX_SupplierRelationships_OrganizationId_FromSupplierId_ToSupplierId_ProductId` (`OrganizationId`,`FromSupplierId`,`ToSupplierId`,`ProductId`),
+  KEY `IX_SuppRel_Org_From_To_Product` (`OrganizationId`,`FromSupplierId`,`ToSupplierId`,`ProductId`),
   CONSTRAINT `FK_SupplierRelationships_Organizations_OrganizationId` FOREIGN KEY (`OrganizationId`) REFERENCES `Organizations` (`Id`) ON DELETE RESTRICT,
   CONSTRAINT `FK_SupplierRelationships_Suppliers_FromSupplierId` FOREIGN KEY (`FromSupplierId`) REFERENCES `Suppliers` (`Id`) ON DELETE RESTRICT,
   CONSTRAINT `FK_SupplierRelationships_Suppliers_ToSupplierId` FOREIGN KEY (`ToSupplierId`) REFERENCES `Suppliers` (`Id`) ON DELETE RESTRICT,
