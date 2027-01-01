@@ -18,6 +18,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
     public DbSet<Organization> Organizations => Set<Organization>();
     public DbSet<UserOrganizationMembership> UserOrganizationMemberships => Set<UserOrganizationMembership>();
     public DbSet<SupplierProduct> SupplierProducts => Set<SupplierProduct>();
+    public DbSet<SupplierProductCapability> SupplierProductCapabilities => Set<SupplierProductCapability>();
     public DbSet<SupplierCapability> SupplierCapabilities => Set<SupplierCapability>();
     public DbSet<EvidenceClaim> EvidenceClaims => Set<EvidenceClaim>();
     public DbSet<EvidenceDocument> EvidenceDocuments => Set<EvidenceDocument>();
@@ -95,6 +96,18 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         b.Entity<SupplierProduct>().Property(x => x.Notes).HasMaxLength(1000).IsRequired();
         b.Entity<SupplierProduct>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<SupplierProduct>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<SupplierProductCapability>().HasIndex(x => new { x.OrganizationId, x.SupplierId, x.ProductId, x.ReportedAt })
+            .HasDatabaseName("IX_SuppProdCap_Org_Supplier_Product_Time");
+        b.Entity<SupplierProductCapability>().Property(x => x.AvailableQuantity).HasPrecision(18, 2);
+        b.Entity<SupplierProductCapability>().Property(x => x.Unit).HasMaxLength(60).IsRequired();
+        b.Entity<SupplierProductCapability>().Property(x => x.SourceReference).HasMaxLength(500).IsRequired();
+        b.Entity<SupplierProductCapability>().Property(x => x.Status).HasMaxLength(40).IsRequired();
+        b.Entity<SupplierProductCapability>().Property(x => x.ReportedBy).HasMaxLength(180).IsRequired();
+        b.Entity<SupplierProductCapability>().Property(x => x.ReviewedBy).HasMaxLength(180);
+        b.Entity<SupplierProductCapability>().Property(x => x.ReviewScope).HasMaxLength(500);
+        b.Entity<SupplierProductCapability>().HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<SupplierProductCapability>().HasOne<Supplier>().WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<SupplierProductCapability>().HasOne<Product>().WithMany().HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<SupplierCapability>().Property(x => x.CapabilityType).HasMaxLength(60).IsRequired();
         b.Entity<SupplierCapability>().Property(x => x.Name).HasMaxLength(180).IsRequired();
         b.Entity<SupplierCapability>().Property(x => x.Value).HasMaxLength(500);

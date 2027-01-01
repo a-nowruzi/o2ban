@@ -22,7 +22,7 @@
   };
   const status = value => `<span class="tag ${value === 'Matched' || value === 'Accepted' || value === 'VerifiedByBuyer' ? 'green' : value === 'Mismatch' || value === 'Disputed' || value === 'Rejected' ? 'red' : 'amber'}">${esc(statusLabels[value] || value || '—')}</span>`;
   const option = (value, label, selected = false) => `<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`;
-  const localDate = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const localDate = () => Jalali.today();
   const role = () => String(currentUser?.orgRole || 'ReadOnly');
   const isAdmin = () => role() === 'OrgAdmin';
   const canProcure = () => isAdmin() || ['ProcurementManager', 'ProcurementExpert'].includes(role());
@@ -57,7 +57,7 @@
         ${field('عنوان RFQ', '<input name="title" maxlength="180" required>')}
         ${field('درخواست خرید', `<select name="requirementId" required>${requirements.map(r => option(r.id, `${r.title} · ${r.category} · ${r.quantity} ${r.unit}`)).join('')}</select>`, true)}
         ${field('تأمین‌کنندگان دعوت‌شده', `<select name="supplierIds" multiple size="7" required>${supplierOptions}</select><small>برای انتخاب چند تأمین‌کننده از Ctrl یا Command استفاده کنید.</small>`, true)}
-        ${field('مهلت پاسخ', `<input name="deadline" type="date" value="${localDate()}" required>`)}
+        ${field('مهلت پاسخ', `<input name="deadline" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱" value="${localDate()}" required>`)}
         <div class="field full"><button class="primary" ${requirements.length && suppliers.length ? '' : 'disabled'}>ایجاد RFQ و ثبت دعوت‌ها</button></div>
       </form></div>` : '';
     return `<div class="section-head"><div><h2>استعلام قیمت با پیوندهای شناسه‌دار</h2><p>هر RFQ دقیقاً به یک درخواست خرید وصل است و دعوت هر تأمین‌کننده جداگانه ثبت می‌شود؛ پاسخ‌ها با همان دعوت سنجیده می‌شوند.</p></div></div>
@@ -81,7 +81,7 @@
         ${field('زمان تحویل (روز)', '<input name="deliveryDays" type="number" min="1" required>')}
         ${field('شرایط پرداخت', '<input name="paymentTerms">')}
         ${field('تطابق فنی', '<select name="technicalFit"><option>نیازمند تأیید</option><option>تأییدشده</option><option>عدم تطابق</option></select>')}
-        ${field('اعتبار پیشنهاد تا', `<input name="validUntil" type="date" value="${localDate()}" required>`)}
+        ${field('اعتبار پیشنهاد تا', `<input name="validUntil" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱" value="${localDate()}" required>`)}
         ${field('توضیحات', '<textarea name="notes" maxlength="2000"></textarea>', true)}
         <div class="field full"><button class="primary" ${eligibleRfqs.length && suppliers.length && products.length ? '' : 'disabled'}>ثبت پیشنهاد</button></div>
       </form><p class="panel-sub">پیشنهاد برای RFQهایی پذیرفته می‌شود که تأمین‌کننده در فهرست دعوت‌شده‌ها باشد.</p></div>` : '';
@@ -108,7 +108,7 @@
     const orderForm = canProcure() ? `<div class="panel"><h3>صدور سفارش از پیشنهاد</h3><form data-form="order" class="form-grid">
         ${field('پیشنهاد معتبر', `<select name="offerId" required>${offerSelect}</select>`, true)}
         ${field('مقدار سفارش', '<input name="quantity" type="number" min="0.01" step="0.01" required>')}
-        ${field('تاریخ تحویل مورد انتظار', `<input name="expectedDeliveryAt" type="date" value="${localDate()}" required>`)}
+        ${field('تاریخ تحویل مورد انتظار', `<input name="expectedDeliveryAt" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱" value="${localDate()}" required>`)}
         ${field('دلیل انتخاب پیشنهاد', '<textarea name="selectionReason" minlength="10" maxlength="2000" required placeholder="مبنای فنی، تجاری و ریسک تصمیم را ثبت کنید."></textarea>', true)}
         <div class="field full"><button class="primary" ${usableOffers.length ? '' : 'disabled'}>ثبت سفارش</button></div>
       </form></div>` : '';
@@ -117,8 +117,8 @@
   }
 
   async function networkPage() {
-    const [inventory, relationships, suppliers, products, performance] = await Promise.all([
-      api('/inventory-snapshots'), api('/supplier-relationships'), api('/suppliers'), api('/products'), api('/supplier-performance')
+    const [inventory, relationships, capabilities, suppliers, products, performance] = await Promise.all([
+      api('/inventory-snapshots'), api('/supplier-relationships'), api('/supplier-product-capabilities'), api('/suppliers'), api('/products'), api('/supplier-performance')
     ]);
     const supplierOptions = suppliers.map(x => option(x.id, x.name)).join('');
     const productOptions = products.map(x => option(x.id, `${x.code} · ${x.name}`)).join('');
@@ -129,19 +129,28 @@
         ${field('موجودی فیزیکی', '<input name="quantityOnHand" type="number" min="0" step="0.01" required>')}
         ${field('رزروشده', '<input name="quantityReserved" type="number" min="0" step="0.01" value="0" required>')}
         ${field('مسدود/غیرقابل مصرف', '<input name="quantityBlocked" type="number" min="0" step="0.01" value="0" required>')}
-        ${field('زمان گزارش', `<input name="reportedAt" type="datetime-local" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}" required>`)}
+        ${field('زمان گزارش', `<input name="reportedAt" type="text" data-jalali="datetime" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱ ۱۴:۳۰" value="${Jalali.nowDateTime()}" required>`)}
         ${field('روش دریافت', '<select name="sourceType"><option value="SupplierReported">اظهار تأمین‌کننده</option><option value="PhoneConfirmed">تأیید تلفنی</option><option value="DocumentChecked">بررسی سند</option><option value="SiteInspection">بازدید میدانی</option></select>')}
         ${field('مرجع گزارش یا سند', '<input name="sourceReference" maxlength="500" required placeholder="نام پاسخ‌دهنده، شماره سند یا گزارش بازدید">', true)}
         <div class="field full"><button class="primary" ${canProcure() ? '' : 'disabled'}>ثبت snapshot زمان‌دار</button>${canProcure() ? '' : '<small>ثبت موجودی برای نقش خرید فعال است.</small>'}</div>
       </form><p class="panel-sub">وضعیت همهٔ گزارش‌های جدید «اظهارشده» است؛ روش دریافت به‌تنهایی تأیید مستقل ایجاد نمی‌کند.</p></div>
       <div class="panel"><h3>آخرین وضعیت گزارش‌شدهٔ موجودی</h3>${table(['تأمین‌کننده','کالا','فیزیکی','رزرو','مسدود','آزاد','زمان و تازگی','منبع / اعتبار'], inventory.map(x => `<tr><td>${esc(x.supplierName)}</td><td>${esc(x.productName)}</td><td>${x.quantityOnHand}</td><td>${x.quantityReserved}</td><td>${x.quantityBlocked}</td><td><b>${x.availableQuantity}</b></td><td>${fmt(x.reportedAt)} · ${x.ageDays} روز ${x.ageDays > 7 ? '<span class="tag amber">قدیمی</span>' : ''}</td><td>${esc(x.sourceType)} ${status(x.verificationStatus)}</td></tr>`))}</div>
+      <div class="panel"><h3>گزارش ظرفیت و زمان تحویل همان کالا</h3><p class="panel-sub">هر گزارش در همین سازمان ثبت می‌شود. گزارش جدید پس از ثبت اظهارشده است و بازبین دیگری باید مقدار و زمان تحویل را تأیید کند.</p><form data-form="supplier-capability" class="form-grid">
+        ${field('تأمین‌کننده', `<select name="supplierId" required>${supplierOptions}</select>`)}
+        ${field('کالای کاتالوگ سازمان', `<select name="productId" required>${productOptions}</select>`)}
+        ${field('ظرفیت قابل عرضه', '<input name="availableQuantity" type="number" min="0" step="0.01" required>')}
+        ${field('واحد', '<input name="unit" maxlength="60" required>')}
+        ${field('زمان تحویل (روز)', '<input name="leadTimeDays" type="number" min="1" max="3650" required>')}
+        ${field('مرجع گزارش', '<input name="sourceReference" maxlength="500" required placeholder="شناسه پاسخ، سند، قرارداد یا بازرسی">', true)}
+        <div class="field full"><button class="primary" ${canProcure() ? '' : 'disabled'}>ثبت گزارش ظرفیت</button>${canProcure() ? '' : '<small>ثبت گزارش برای نقش خرید فعال است.</small>'}</div>
+      </form>${table(['تأمین‌کننده','کالا','ظرفیت','تحویل','زمان گزارش','منبع و وضعیت','بازبین / دامنه','عملیات'], capabilities.map(x => `<tr><td>${esc(x.supplierName)}</td><td>${esc(x.productName)}</td><td>${x.availableQuantity} ${esc(x.unit)}</td><td>${x.leadTimeDays} روز</td><td>${fmt(x.reportedAt)}</td><td>${esc(x.sourceReference)} ${status(x.status)}</td><td>${esc(x.reviewedBy || '—')}<small>${esc(x.reviewScope || '')}</small></td><td>${x.status === 'Declared' && isReviewer() ? button('capability-review', `data-id="${x.id}"`, 'بررسی') : ''}</td></tr>`, 'گزارش ظرفیت ثبت نشده است.'))}</div>
       <div class="panel"><h3>ثبت رابطهٔ بالادستی یا کانال تأمین</h3><form data-form="relationship" class="form-grid">
         ${field('طرف اول رابطه', `<select name="fromSupplierId" required>${supplierOptions}</select>`)}
         ${field('نوع رابطه', '<select name="relationshipType"><option value="UpstreamSupplier">تأمین‌کنندهٔ بالادستی</option><option value="Manufacturer">تولیدکننده</option><option value="Distributor">توزیع‌کننده</option><option value="Subcontractor">پیمانکار فرعی</option><option value="Customer">مشتری</option></select>')}
         ${field('طرف دوم رابطه', `<select name="toSupplierId" required>${supplierOptions}</select>`)}
         ${field('کالای مرتبط (اختیاری)', `<select name="productId"><option value="">همهٔ کالاها / نامشخص</option>${productOptions}</select>`)}
         ${field('درجه اطمینان', '<input name="confidencePercent" type="number" min="0" max="100" value="50" required>')}
-        ${field('اعتبار تا', '<input name="validUntil" type="date">')}
+        ${field('اعتبار تا', '<input name="validUntil" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱">')}
         ${field('منبع رابطه', '<input name="sourceReference" maxlength="500" required placeholder="قرارداد، اظهار طرفین، سند یا مصاحبه">', true)}
         <div class="field full"><button class="primary" ${canProcure() ? '' : 'disabled'}>ثبت به‌عنوان اظهارشده</button>${canProcure() ? '' : '<small>ثبت رابطه برای نقش خرید فعال است.</small>'}</div>
       </form></div><div class="panel"><h3>رابطه‌های ثبت‌شده</h3>${table(['از','نوع','به','کالا','اطمینان','وضعیت و منبع','اعتبار','عملیات'], relationships.map(x => `<tr><td>${esc(x.fromSupplierName)}</td><td>${esc(x.relationshipType)}</td><td>${esc(x.toSupplierName)}</td><td>${esc(x.productId ? products.find(p => p.id === x.productId)?.name || '—' : 'همه')}</td><td>${x.confidencePercent}٪</td><td>${status(x.status)}<small>${esc(x.reviewScope || x.sourceReference)}</small></td><td>${fmt(x.validUntil)}</td><td>${x.status === 'Declared' && isReviewer() ? button('relationship-review', `data-id="${x.id}"`, 'بررسی') : ''}</td></tr>`))}</div>
@@ -160,8 +169,8 @@
         ${field('نوع منبع', '<select name="sourceType"><option value="SelfDeclared">اظهار تأمین‌کننده</option><option value="BuyerReported">گزارش خریدار</option><option value="OfficialRegistry">مرجع رسمی</option><option value="IndependentInspection">بازرسی مستقل</option><option value="TransactionEvidence">شاهد معامله</option></select>')}
         ${field('نام/شناسه منبع', '<input name="sourceName" maxlength="180">')}
         ${field('ارجاع منبع', '<input name="sourceReference" maxlength="500">')}
-        ${field('معتبر از', '<input name="validFrom" type="date">')}
-        ${field('معتبر تا', '<input name="validUntil" type="date">')}
+        ${field('معتبر از', '<input name="validFrom" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱">')}
+        ${field('معتبر تا', '<input name="validUntil" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱">')}
         <div class="field full"><button class="primary" ${canProcure() ? '' : 'disabled'}>ثبت ادعای در انتظار بررسی</button>${canProcure() ? '' : '<small>ثبت ادعا برای نقش خرید فعال است.</small>'}</div>
       </form></div><div class="panel"><h3>ادعاهای جدید</h3>${table(['تأمین‌کننده','موضوع','مقدار','منبع','وضعیت/اعتبار','ثبت','عملیات'], claims.map(c => `<tr><td><b>${esc(suppliers.find(s => s.id === c.supplierId)?.name || `تأمین‌کننده ${c.supplierId}`)}</b></td><td>${esc(c.claimType)} · ${esc(c.subject)}</td><td>${esc(c.value)} ${esc(c.unit || '')}</td><td>${esc(c.sourceType)} · ${esc(c.sourceName || c.sourceReference || '—')}</td><td>${status(c.status)}${c.validUntil ? `<small>تا ${fmt(c.validUntil)} ${new Date(c.validUntil) < new Date() ? status('Expired') : ''}</small>` : ''}</td><td>${fmt(c.createdAt)}</td><td>${button('claim-detail', `data-id="${c.id}"`, 'مدارک / بررسی')}</td></tr>`))}</div>
       <div class="panel"><h3>سوابق قدیمی شواهد</h3><p class="panel-sub">این رکوردهای نسخهٔ قدیمی در جریان جدید ادعا و سند خودکار تأیید نمی‌شوند.</p>${table(['تأمین‌کننده','ادعا','منبع','وضعیت','یادداشت'], legacy.map(x => `<tr><td>${esc(x.supplierName)}</td><td>${esc(x.claim)}</td><td>${esc(x.source)}</td><td>${status(x.status)}</td><td>${esc(x.notes)}</td></tr>`))}</div><div id="trustAction"></div>`;
@@ -199,7 +208,7 @@
     const reviews = detail.reviews.map(r => `<div class="mini-item"><b>${esc(r.reviewer)} · ${status(r.decision)}</b><span>${esc(r.verificationScope)} · ${fmt(r.reviewedAt)}<small>${esc(r.notes)}</small></span></div>`).join('') || '<p class="panel-sub">تصمیم بازبین ثبت نشده است.</p>';
     document.querySelector('#trustAction').innerHTML = `<div class="panel"><div class="panel-head"><h3>جزئیات ادعای ${esc(detail.claim.subject)}</h3><button type="button" class="ghost" data-action="clear-trust">بستن</button></div><p>${esc(detail.claim.value)} · ${status(detail.claim.status)}</p><h4>اسناد</h4>${docs}<form data-form="upload" data-id="${id}" class="form-grid">
       ${field('فایل PDF یا تصویر حداکثر ۱۰ مگابایت', '<input name="file" type="file" accept="application/pdf,image/png,image/jpeg" required>', true)}
-      ${field('صادرکننده', '<input name="issuer" maxlength="180">')}${field('تاریخ صدور', '<input name="issuedAt" type="date">')}${field('تاریخ انقضا', '<input name="expiresAt" type="date">')}
+      ${field('صادرکننده', '<input name="issuer" maxlength="180">')}${field('تاریخ صدور', '<input name="issuedAt" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱">')}${field('تاریخ انقضا', '<input name="expiresAt" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱">')}
       <div class="field full"><button class="primary" ${canProcure() ? '' : 'disabled'}>ذخیرهٔ فایل</button>${canProcure() ? '' : '<small>بارگذاری سند برای نقش خرید فعال است.</small>'}</div></form><h4>تصمیم‌های بازبینی</h4>${reviews}
       ${isReviewer() ? `<form data-form="claim-review" data-id="${id}" class="form-grid">${field('تصمیم', '<select name="decision"><option value="VerifiedByBuyer">تأیید خریدار</option><option value="NeedsMoreInformation">نیازمند اطلاعات بیشتر</option><option value="Disputed">مورد اختلاف</option><option value="Rejected">ردشده</option></select>')}${field('دامنهٔ دقیق بررسی', '<input name="scope" maxlength="500" required placeholder="این تصمیم دقیقاً چه چیزی را تأیید می‌کند؟">')}${field('یادداشت', '<textarea name="notes" maxlength="2000"></textarea>', true)}<div class="field full"><button class="primary">ثبت تصمیم بازبینی</button></div></form>` : ''}</div>`;
     document.querySelector('#trustAction').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -213,15 +222,17 @@
     if (!control) return;
     const id = Number(control.dataset.id);
     try {
-      if (control.dataset.action === 'delivery') showWorkflowAction(`<div class="panel"><h3>ثبت رسید تحویل سفارش</h3><form data-form="delivery" data-id="${id}" class="form-grid">${field('مقدار تحویل‌شده · مانده قابل دریافت', `<input name="deliveredQuantity" type="number" min="0.01" max="${control.dataset.max}" step="0.01" required>`) }${field('تاریخ دریافت', `<input name="receivedAt" type="date" value="${localDate()}" required>`)}${field('شماره رسید', '<input name="reference" maxlength="180">')}${field('یادداشت دریافت', '<textarea name="notes" maxlength="2000"></textarea>', true)}<div class="field full"><button class="primary">ثبت رسید در انتظار بازرسی</button></div></form></div>`);
+      if (control.dataset.action === 'delivery') showWorkflowAction(`<div class="panel"><h3>ثبت رسید تحویل سفارش</h3><form data-form="delivery" data-id="${id}" class="form-grid">${field('مقدار تحویل‌شده · مانده قابل دریافت', `<input name="deliveredQuantity" type="number" min="0.01" max="${control.dataset.max}" step="0.01" required>`) }${field('تاریخ دریافت', `<input name="receivedAt" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱" value="${localDate()}" required>`)}${field('شماره رسید', '<input name="reference" maxlength="180">')}${field('یادداشت دریافت', '<textarea name="notes" maxlength="2000"></textarea>', true)}<div class="field full"><button class="primary">ثبت رسید در انتظار بازرسی</button></div></form></div>`);
       else if (control.dataset.action === 'inspect') {
         const qty = Number(control.dataset.qty);
         showWorkflowAction(`<div class="panel"><h3>بازرسی رسید تحویل</h3><p>مقدار تحویل‌شده: ${qty}</p><form data-form="inspection" data-id="${id}" class="form-grid">${field('مقدار پذیرفته‌شده', `<input name="acceptedQuantity" type="number" min="0" max="${qty}" step="0.01" value="${qty}" required>`)}${field('مقدار مردود', `<input name="rejectedQuantity" type="number" min="0" max="${qty}" step="0.01" value="0" required>`)}<div class="field full"><button class="primary">ثبت نتیجه بازرسی</button></div></form></div>`);
       } else if (control.dataset.action === 'invoice') {
         const qty = Number(control.dataset.qty), price = Number(control.dataset.price);
-        showWorkflowAction(`<div class="panel"><h3>ثبت و تطبیق فاکتور با سفارش و رسید</h3><p>مقدار پذیرفته‌شده ${qty} · مبلغ خالص مورد انتظار ${money(qty * price)}</p><form data-form="invoice" data-id="${control.dataset.order}" data-delivery="${control.dataset.delivery}" class="form-grid">${field('شماره فاکتور', '<input name="invoiceNumber" maxlength="120" required>')}${field('تاریخ فاکتور', `<input name="invoiceDate" type="date" value="${localDate()}" required>`)}${field('مقدار این فاکتور', `<input name="invoicedQuantity" type="number" min="0.01" max="${qty}" step="0.01" value="${qty}" required>`)}${field('مبلغ خالص (ریال)', `<input name="netAmount" type="number" min="0" step="0.01" value="${(qty * price).toFixed(2)}" required>`)}${field('مالیات و عوارض (ریال)', '<input name="taxAmount" type="number" min="0" step="0.01" value="0" required>')}${field('یادداشت', '<textarea name="notes" maxlength="2000"></textarea>', true)}<div class="field full"><button class="primary">ثبت فاکتور و محاسبهٔ تطبیق</button></div></form></div>`);
+        showWorkflowAction(`<div class="panel"><h3>ثبت و تطبیق فاکتور با سفارش و رسید</h3><p>مقدار پذیرفته‌شده ${qty} · مبلغ خالص مورد انتظار ${money(qty * price)}</p><form data-form="invoice" data-id="${control.dataset.order}" data-delivery="${control.dataset.delivery}" class="form-grid">${field('شماره فاکتور', '<input name="invoiceNumber" maxlength="120" required>')}${field('تاریخ فاکتور', `<input name="invoiceDate" type="text" data-jalali="date" inputmode="numeric" placeholder="۱۴۰۵/۰۱/۰۱" value="${localDate()}" required>`)}${field('مقدار این فاکتور', `<input name="invoicedQuantity" type="number" min="0.01" max="${qty}" step="0.01" value="${qty}" required>`)}${field('مبلغ خالص (ریال)', `<input name="netAmount" type="number" min="0" step="0.01" value="${(qty * price).toFixed(2)}" required>`)}${field('مالیات و عوارض (ریال)', '<input name="taxAmount" type="number" min="0" step="0.01" value="0" required>')}${field('یادداشت', '<textarea name="notes" maxlength="2000"></textarea>', true)}<div class="field full"><button class="primary">ثبت فاکتور و محاسبهٔ تطبیق</button></div></form></div>`);
       } else if (control.dataset.action === 'relationship-review') {
         showNetworkAction(`<div class="panel"><h3>بازبینی رابطهٔ تأمین</h3><form data-form="relationship-review" data-id="${id}" class="form-grid">${field('تصمیم', '<select name="decision"><option value="VerifiedByBuyer">تأییدشده توسط خریدار</option><option value="Disputed">مورد اختلاف</option><option value="Rejected">ردشده</option></select>')}${field('محدوده و مبنای بررسی', '<textarea name="scope" maxlength="500" required></textarea>', true)}<div class="field full"><button class="primary">ثبت بازبینی</button></div></form></div>`);
+      } else if (control.dataset.action === 'capability-review') {
+        showNetworkAction(`<div class="panel"><h3>بازبینی ظرفیت و زمان تحویل</h3><form data-form="supplier-capability-review" data-id="${id}" class="form-grid">${field('تصمیم', '<select name="decision"><option value="VerifiedByBuyer">تأیید توسط خریدار</option><option value="Rejected">رد گزارش</option></select>')}${field('دامنه و مبنای بررسی', '<textarea name="scope" maxlength="500" required placeholder="مقدار، کالا و مرجع بررسی‌شده را مشخص کنید"></textarea>', true)}<div class="field full"><button class="primary">ثبت بازبینی</button></div></form></div>`);
       } else if (control.dataset.action === 'claim-detail') await showClaim(id);
       else if (control.dataset.action === 'clear-trust') document.querySelector('#trustAction').innerHTML = '';
       else if (control.dataset.action === 'save-role' || control.dataset.action === 'toggle-member') {
@@ -235,6 +246,11 @@
   });
 
   page.addEventListener('change', event => {
+    const capabilityProduct = event.target.closest('form[data-form="supplier-capability"] select[name="productId"]');
+    if (capabilityProduct) {
+      const chosen = capabilityProduct.selectedOptions[0];
+      capabilityProduct.form.querySelector('[name="unit"]').value = chosen?.dataset.unit || '';
+    }
     const rfqSelect = event.target.closest('form[data-form="offer"] select[name="rfqId"]');
     if (rfqSelect) {
       const ids = rfqSelect.selectedOptions[0]?.dataset.invited?.split(',').map(Number) || [];
@@ -255,8 +271,8 @@
     event.preventDefault();
     const values = Object.fromEntries(new FormData(form).entries());
     const type = form.dataset.form;
-    const toIso = key => values[key] ? new Date(values[key]).toISOString() : null;
-    const toEndOfDayIso = key => values[key] ? new Date(`${values[key]}T23:59:59`).toISOString() : null;
+    const toIso = (key, endOfDay = false) => values[key] ? Jalali.toIso(values[key], endOfDay, key === 'reportedAt') : null;
+    const toEndOfDayIso = key => toIso(key, true);
     try {
       if (type === 'order') await api('/orders', { method: 'POST', body: JSON.stringify({ offerId: Number(values.offerId), quantity: Number(values.quantity), expectedDeliveryAt: toIso('expectedDeliveryAt'), selectionReason: values.selectionReason }) });
       else if (type === 'delivery') await api(`/orders/${form.dataset.id}/deliveries`, { method: 'POST', body: JSON.stringify({ deliveredQuantity: Number(values.deliveredQuantity), receivedAt: toIso('receivedAt'), reference: values.reference, notes: values.notes }) });
@@ -274,13 +290,16 @@
         const rfq = rfqs.find(x => x.id === Number(values.rfqId)), supplier = suppliers.find(x => x.id === Number(values.supplierId));
         await api('/offers', { method: 'POST', body: JSON.stringify({ rfqId: Number(values.rfqId), rfqCode: rfq?.code || '', supplierId: Number(values.supplierId), supplierName: supplier?.name || '', productId: Number(values.productId), productDescription: values.productDescription, unit: values.unit, unitPrice: Number(values.unitPrice), quantity: Number(values.quantity), deliveryDays: Number(values.deliveryDays), paymentTerms: values.paymentTerms, technicalFit: values.technicalFit, validUntil: toEndOfDayIso('validUntil'), notes: values.notes }) });
       }
-      else if (type === 'inventory') await api('/inventory-snapshots', { method: 'POST', body: JSON.stringify({ supplierId: Number(values.supplierId), productId: Number(values.productId), quantityOnHand: Number(values.quantityOnHand), quantityReserved: Number(values.quantityReserved), quantityBlocked: Number(values.quantityBlocked), reportedAt: new Date(values.reportedAt).toISOString(), sourceType: values.sourceType, sourceReference: values.sourceReference }) });
+      else if (type === 'inventory') await api('/inventory-snapshots', { method: 'POST', body: JSON.stringify({ supplierId: Number(values.supplierId), productId: Number(values.productId), quantityOnHand: Number(values.quantityOnHand), quantityReserved: Number(values.quantityReserved), quantityBlocked: Number(values.quantityBlocked), reportedAt: toIso('reportedAt'), sourceType: values.sourceType, sourceReference: values.sourceReference }) });
+      else if (type === 'supplier-capability') await api('/supplier-product-capabilities', { method: 'POST', body: JSON.stringify({ supplierId: Number(values.supplierId), productId: Number(values.productId), availableQuantity: Number(values.availableQuantity), unit: values.unit, leadTimeDays: Number(values.leadTimeDays), sourceReference: values.sourceReference }) });
+      else if (type === 'supplier-capability-review') await api(`/supplier-product-capabilities/${form.dataset.id}/review`, { method: 'POST', body: JSON.stringify({ decision: values.decision, scope: values.scope }) });
       else if (type === 'relationship') await api('/supplier-relationships', { method: 'POST', body: JSON.stringify({ fromSupplierId: Number(values.fromSupplierId), toSupplierId: Number(values.toSupplierId), productId: values.productId ? Number(values.productId) : null, relationshipType: values.relationshipType, sourceReference: values.sourceReference, confidencePercent: Number(values.confidencePercent), validUntil: toIso('validUntil') }) });
       else if (type === 'relationship-review') await api(`/supplier-relationships/${form.dataset.id}/review`, { method: 'POST', body: JSON.stringify({ decision: values.decision, scope: values.scope }) });
       else if (type === 'claim') await api('/evidence-claims', { method: 'POST', body: JSON.stringify({ supplierId: Number(values.supplierId), claimType: values.claimType, subject: values.subject, value: values.value, unit: values.unit, sourceType: values.sourceType, sourceName: values.sourceName, sourceReference: values.sourceReference, validFrom: toIso('validFrom'), validUntil: toEndOfDayIso('validUntil') }) });
       else if (type === 'claim-review') await api(`/evidence-claims/${form.dataset.id}/reviews`, { method: 'POST', body: JSON.stringify({ decision: values.decision, scope: values.scope, notes: values.notes }) });
       else if (type === 'upload') {
         const body = new FormData(form);
+        for (const key of ['issuedAt', 'expiresAt']) if (body.get(key)) body.set(key, Jalali.toIso(body.get(key), key === 'expiresAt'));
         const response = await fetch(`/api/evidence-claims/${form.dataset.id}/documents`, { method: 'POST', body });
         if (!response.ok) { const result = await response.json().catch(() => ({})); throw Error(result.message || 'ذخیرهٔ فایل انجام نشد.'); }
       }

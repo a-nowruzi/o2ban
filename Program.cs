@@ -8,8 +8,16 @@ using Microsoft.EntityFrameworkCore;
 using O2Ban.ValidationWorkspace.Data;
 using O2Ban.ValidationWorkspace.Models;
 using O2Ban.ValidationWorkspace.Api;
+using O2Ban.ValidationWorkspace.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+var matchingOptions = builder.Configuration.GetSection("MatchingEngine").Get<MatchingOptions>() ?? new MatchingOptions();
+if (matchingOptions.Weights.Count == 0 || matchingOptions.Weights.Values.Any(x => x < 0 || x > 100) || matchingOptions.Weights.Values.All(x => x == 0) ||
+    matchingOptions.MinimumScore is < 0 or > 100 || matchingOptions.MinimumTechnicalScore is < 0 or > 100 ||
+    matchingOptions.MinimumPaymentCompatibilityScore is < 0 or > 100 || matchingOptions.MaximumCapacityAgeDays is < 1 or > 3650 ||
+    matchingOptions.MaximumPriceAgeDays is < 1 or > 3650 || matchingOptions.MinimumPriceSampleCount is < 1 or > 1000 ||
+    matchingOptions.MinimumReliabilitySampleCount is < 1 or > 1000)
+    throw new InvalidOperationException("آستانه‌ها و وزن‌های MatchingEngine در appsettings.json باید در محدودهٔ معتبر باشند.");
 var databaseProvider = builder.Configuration["DatabaseProvider"] ?? "MariaDb";
 builder.Services.AddDbContext<AppDb>(options =>
 {
@@ -67,6 +75,7 @@ using (var scope = app.Services.CreateScope())
     await V05SchemaInitializer.EnsureAsync(db);
     await V06SchemaInitializer.EnsureAsync(db);
     await V07SchemaInitializer.EnsureAsync(db);
+    await V08SchemaInitializer.EnsureAsync(db);
     // Additive, idempotent lookup-table upgrade for databases created by v0.2/v0.3.
     await db.Database.ExecuteSqlRawAsync(@"CREATE TABLE IF NOT EXISTS `LookupOptions` (
         `Id` int NOT NULL AUTO_INCREMENT,
@@ -85,6 +94,7 @@ using (var scope = app.Services.CreateScope())
     await V05SchemaInitializer.EnsureAsync(db);
     await V06SchemaInitializer.EnsureAsync(db);
     await V07SchemaInitializer.EnsureAsync(db);
+    await V08SchemaInitializer.EnsureAsync(db);
 }
 if (!app.Environment.IsDevelopment()) { app.UseHsts(); }
 // TLS is terminated by the Linux host's reverse proxy; the container serves private HTTP internally.
@@ -96,10 +106,10 @@ app.MapGet("/health/ready", async (AppDb db) =>
     var canConnect = await db.Database.CanConnectAsync();
     if (!canConnect) return (IResult)Results.StatusCode(503);
     var lookupCount = await db.LookupOptions.CountAsync(x => x.IsActive);
-    var schemaReady = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS `Value` FROM `SchemaVersions` WHERE `Version`='0.7.0'").SingleAsync() == 1L;
-    if (!schemaReady) return (IResult)Results.Problem("ارتقای ساختار دیتابیس نسخه ۰.۷.۰ کامل نشده است.", statusCode: 503);
+    var schemaReady = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS `Value` FROM `SchemaVersions` WHERE `Version`={0}", V08SchemaInitializer.Version).SingleAsync() == 1L;
+    if (!schemaReady) return (IResult)Results.Problem("ارتقای ساختار دیتابیس نسخه ۰.۸.۰ کامل نشده است.", statusCode: 503);
     if (lookupCount < 49) return (IResult)Results.Problem("اطلاعات پایه کامل نیست.", statusCode: 503);
-    return (IResult)Results.Ok(new { status = "ready", database = "MariaDB", schemaVersion = V07SchemaInitializer.Version, activeLookupOptions = lookupCount });
+    return (IResult)Results.Ok(new { status = "ready", database = "MariaDB", schemaVersion = V08SchemaInitializer.Version, activeLookupOptions = lookupCount });
 });
 
 app.MapPost("/api/auth/login", async (LoginRequest req, HttpContext ctx, AppDb db) => {
@@ -242,19 +252,50 @@ api.MapGet("/matches/{requirementId:int}", async (int requirementId, ClaimsPrinc
     if (organizationId is null) return (IResult)Results.Forbid();
     var r = await db.Requirements.FirstOrDefaultAsync(x => x.Id == requirementId && x.OrganizationId == organizationId);
     if (r is null) return (IResult)Results.NotFound();
-    var ranked = (await db.Suppliers.ToListAsync())
-        .Select(s => EvaluateMatch(r, s))
-        .OrderByDescending(x => x.Eligible)
-        .ThenByDescending(x => x.Score)
-        .Take(15)
-        .Select(x => new {
-            x.Supplier.Id, x.Supplier.Name, x.Supplier.City, x.Supplier.Capabilities,
-            x.Supplier.EvidenceStatus, x.Supplier.PaymentTerms, x.Supplier.LeadTimeDays,
-            score = x.Score, eligible = x.Eligible, reasons = x.Reasons,
-            warnings = x.Warnings, breakdown = x.Breakdown,
-            scoreDisclaimer = "امتیاز صرفاً غربالگری اولیه بر اساس داده‌های ثبت‌شده است؛ تأیید فنی، تجاری یا حقوقی محسوب نمی‌شود."
-        });
-    return (IResult)Results.Ok(ranked);
+    var suppliers = await db.Suppliers.AsNoTracking().ToListAsync();
+    var supplierIds = suppliers.Select(x => x.Id).ToArray();
+    var productCapabilities = await db.SupplierProductCapabilities.AsNoTracking()
+        .Where(x => x.OrganizationId == organizationId && supplierIds.Contains(x.SupplierId)).ToListAsync();
+    var productIds = productCapabilities.Select(x => x.ProductId).Distinct().ToArray();
+    var products = productIds.Length == 0 ? new Dictionary<int, Product>() : await db.Products.AsNoTracking()
+        .Where(x => productIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id);
+    var orders = await db.PurchaseOrders.AsNoTracking().Where(x => x.OrganizationId == organizationId).ToListAsync();
+    var orderIds = orders.Select(x => x.Id).ToArray();
+    var receipts = orderIds.Length == 0 ? new List<DeliveryReceipt>() : await db.DeliveryReceipts.AsNoTracking()
+        .Where(x => x.OrganizationId == organizationId && orderIds.Contains(x.PurchaseOrderId)).ToListAsync();
+    var invoices = orderIds.Length == 0 ? new List<PurchaseInvoice>() : await db.PurchaseInvoices.AsNoTracking()
+        .Where(x => x.OrganizationId == organizationId && orderIds.Contains(x.PurchaseOrderId)).ToListAsync();
+    var purchases = await db.PurchaseHistory.AsNoTracking().Where(x => x.OrganizationId == organizationId).ToListAsync();
+    var claims = supplierIds.Length == 0 ? new List<EvidenceClaim>() : await db.EvidenceClaims.AsNoTracking()
+        .Where(x => x.OrganizationId == organizationId && supplierIds.Contains(x.SupplierId)).ToListAsync();
+    var claimIds = claims.Select(x => x.Id).ToArray();
+    var storedDocuments = claimIds.Length == 0 ? new Dictionary<int, int>() : await db.EvidenceDocuments.AsNoTracking()
+        .Where(x => claimIds.Contains(x.ClaimId) && x.FileContent != null)
+        .GroupBy(x => x.ClaimId).Select(x => new { ClaimId = x.Key, Count = x.Count() })
+        .ToDictionaryAsync(x => x.ClaimId, x => x.Count);
+    var capabilitiesBySupplier = productCapabilities.GroupBy(x => x.SupplierId).ToDictionary(x => x.Key, x => x.ToArray());
+    var ordersBySupplier = orders.GroupBy(x => x.SupplierId).ToDictionary(x => x.Key, x => x.ToArray());
+    var supplierByOrder = orders.ToDictionary(x => x.Id, x => x.SupplierId);
+    var receiptsBySupplier = receipts.Where(x => supplierByOrder.ContainsKey(x.PurchaseOrderId))
+        .GroupBy(x => supplierByOrder[x.PurchaseOrderId]).ToDictionary(x => x.Key, x => x.ToArray());
+    var invoicesBySupplier = invoices.GroupBy(x => x.SupplierId).ToDictionary(x => x.Key, x => x.ToArray());
+    var claimsBySupplier = claims.GroupBy(x => x.SupplierId).ToDictionary(x => x.Key, x => x.ToArray());
+    var ranked = suppliers.Select(s => SupplierMatchingEngine.Evaluate(r, s,
+            capabilitiesBySupplier.GetValueOrDefault(s.Id, Array.Empty<SupplierProductCapability>()), products,
+            ordersBySupplier.GetValueOrDefault(s.Id, Array.Empty<PurchaseOrder>()),
+            receiptsBySupplier.GetValueOrDefault(s.Id, Array.Empty<DeliveryReceipt>()),
+            invoicesBySupplier.GetValueOrDefault(s.Id, Array.Empty<PurchaseInvoice>()), purchases,
+            claimsBySupplier.GetValueOrDefault(s.Id, Array.Empty<EvidenceClaim>()), storedDocuments, matchingOptions, DateTime.UtcNow))
+        .OrderByDescending(x => x.Eligible).ThenByDescending(x => x.Score).ThenBy(x => x.Name).Take(50).ToArray();
+    return (IResult)Results.Ok(new
+    {
+        status = ranked.Any(x => x.Eligible) ? "MatchesFound" : "NoSuitableSupplier",
+        message = ranked.Any(x => x.Eligible) ? "تأمین‌کنندگان واجد شرایط از دادهٔ موجود رتبه‌بندی شدند." : "با داده‌های فعلی تأمین‌کنندهٔ واجد شرایطی تأیید نشد؛ موانع زیر را رفع یا مشخصات را بازبینی کنید.",
+        requirement = new { r.Id, r.Title, r.Category, r.Quantity, r.Unit, r.RequiredWithinDays, r.RequiredDeliveryDate, r.DeliveryLocation, r.PaymentTerms },
+        algorithmVersion = matchingOptions.Version, minimumScore = matchingOptions.MinimumScore,
+        eligibleCount = ranked.Count(x => x.Eligible), scoreDisclaimer = "امتیاز تصمیم‌یار توضیح‌پذیر است؛ تأیید معامله، کیفیت آینده یا اعتبار مستقل را تضمین نمی‌کند.",
+        results = ranked
+    });
 });
 api.MapGet("/rfqs", async (ClaimsPrincipal principal, AppDb db) => {
     var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
@@ -496,6 +537,8 @@ api.MapGet("/reports", async (ClaimsPrincipal principal, AppDb db) => {
         mismatchedInvoices = await db.PurchaseInvoices.CountAsync(x => x.OrganizationId == organizationId && x.MatchStatus == "Mismatch"),
         currentInventorySnapshots = await db.InventorySnapshots.CountAsync(x => x.OrganizationId == organizationId && x.ReportedAt >= DateTime.UtcNow.AddDays(-7)),
         staleInventorySnapshots = await db.InventorySnapshots.CountAsync(x => x.OrganizationId == organizationId && x.ReportedAt < DateTime.UtcNow.AddDays(-7)),
+        supplierCapabilityReports = await db.SupplierProductCapabilities.CountAsync(x => x.OrganizationId == organizationId),
+        verifiedSupplierCapabilities = await db.SupplierProductCapabilities.CountAsync(x => x.OrganizationId == organizationId && x.Status == "VerifiedByBuyer"),
         supplierRelationships = await db.SupplierRelationships.CountAsync(x => x.OrganizationId == organizationId),
         buyerVerifiedRelationships = await db.SupplierRelationships.CountAsync(x => x.OrganizationId == organizationId && x.Status == "VerifiedByBuyer"),
         completedPurchases = await purchaseHistory.CountAsync(),
@@ -517,74 +560,6 @@ app.MapOrganizationAdminEndpoints();
 
 app.MapFallbackToFile("index.html");
 app.Run();
-
-static MatchEvaluation EvaluateMatch(PurchaseRequirement r, Supplier s)
-{
-    var reasons = new List<string>();
-    var warnings = new List<string>();
-    var breakdown = new Dictionary<string, int>();
-    var reqText = NormalizeText($"{r.Title} {r.Category} {r.Description}");
-    var supplierText = NormalizeText($"{s.Capabilities} {s.Products} {s.Name}");
-    var stop = new HashSet<string>(new[] { "برای", "باید", "است", "عدد", "مورد", "نیاز", "خرید", "تأمین", "تامین", "قطعات", "قطعه", "تولیدی", "غیرتولیدی", "داخلی", "خارجی", "خودرو", "خودروی", "با", "از", "در", "و", "یا", "به", "تا", "این", "آن", "یک", "های", "شود", "شده", "مربوط", "شرح", "مشخصات", "فنی" });
-    var terms = reqText.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(x => x.Length >= 3 && !stop.Contains(x)).Distinct().ToArray();
-    var hits = terms.Count(t => supplierText.Contains(t, StringComparison.Ordinal));
-    var capabilityScore = terms.Length == 0 ? 15 : (int)Math.Round(45d * hits / terms.Length);
-    capabilityScore = Math.Clamp(capabilityScore, 0, 45);
-    breakdown["ارتباط کالایی"] = capabilityScore;
-    if (hits > 0) reasons.Add($"هم‌پوشانی متنی در {hits} واژه از {terms.Length} واژه کلیدی");
-    else warnings.Add("هم‌پوشانی کالایی در متن ثبت‌شده پیدا نشد؛ طبقه‌بندی دستی لازم است.");
-
-    var leadScore = 0;
-    if (r.RequiredWithinDays > 0 && s.LeadTimeDays > 0)
-    {
-        if (s.LeadTimeDays <= r.RequiredWithinDays) { leadScore = 20; reasons.Add("زمان تحویل اعلامی در محدوده مهلت درخواست است."); }
-        else { leadScore = 3; warnings.Add("زمان تحویل اعلامی از مهلت موردنیاز بیشتر است."); }
-    }
-    else warnings.Add("زمان تحویل برای مقایسه کافی نیست.");
-    breakdown["زمان تحویل"] = leadScore;
-
-    var evidenceScore = s.EvidenceStatus switch
-    {
-        "تأییدشده توسط شرکت" => 20,
-        "دارای مدرک" => 15,
-        "اعلام‌شده" => 8,
-        "نیازمند به‌روزرسانی" => 4,
-        _ => 0
-    };
-    breakdown["وضعیت شواهد"] = evidenceScore;
-    if (s.EvidenceStatus is "مشکوک" or "ردشده") warnings.Add("وضعیت شواهد پرریسک است؛ این تأمین‌کننده نباید بدون بررسی مستقل انتخاب شود.");
-    else if (s.EvidenceStatus == "دارای تناقض") warnings.Add("بین شواهد یا اطلاعات ثبت‌شده تناقض وجود دارد.");
-    else if (s.EvidenceStatus == "تأییدشده توسط شرکت") warnings.Add("تأیید توسط خود شرکت به معنی اعتبارسنجی مستقل نیست.");
-    else if (s.EvidenceStatus == "دارای مدرک") warnings.Add("وجود مدرک به‌تنهایی اصالت، اعتبار یا انطباق آن را اثبات نمی‌کند.");
-
-    var paymentScore = string.IsNullOrWhiteSpace(s.PaymentTerms) ? 0 : 10;
-    breakdown["اطلاعات پرداخت"] = paymentScore;
-    if (paymentScore > 0) reasons.Add("شرایط پرداخت برای مذاکره اولیه ثبت شده است.");
-    else warnings.Add("شرایط پرداخت ثبت نشده است.");
-
-    var scopeScore = 0;
-    var reqScope = r.Title.Contains("داخلی") ? "داخلی" : r.Title.Contains("خارجی") ? "خارجی" : "";
-    var supplierScope = s.Notes.Contains("داخلی /", StringComparison.Ordinal) ? "داخلی" : s.Notes.Contains("خارجی /", StringComparison.Ordinal) ? "خارجی" : "";
-    var scopeMismatch = reqScope.Length > 0 && supplierScope.Length > 0 && reqScope != supplierScope;
-    if (reqScope.Length == 0 || supplierScope.Length == 0) scopeScore = 2;
-    else if (!scopeMismatch) { scopeScore = 5; reasons.Add("دامنه داخلی/خارجی با سناریوی درخواست هم‌راستاست."); }
-    else warnings.Add("دامنه داخلی/خارجی تأمین‌کننده با درخواست هم‌خوان نیست.");
-    breakdown["تناسب دامنه"] = scopeScore;
-
-    var total = breakdown.Values.Sum();
-    var blocked = s.EvidenceStatus is "مشکوک" or "ردشده";
-    var eligible = !blocked && !scopeMismatch;
-    if (blocked) warnings.Add("این رکورد از پیشنهادهای قابل‌اتکا کنار گذاشته شده است.");
-    if (warnings.Count == 0) warnings.Add("با وجود امتیاز اولیه، بررسی انسانی و استعلام مستقیم الزامی است.");
-    return new MatchEvaluation(s, total, eligible, reasons.ToArray(), warnings.Distinct().ToArray(), breakdown);
-}
-
-static string NormalizeText(string value) => value.ToLowerInvariant()
-    .Replace('ي', 'ی').Replace('ك', 'ک').Replace('ۀ', 'ه').Replace('ة', 'ه')
-    .Replace('‌', ' ').Replace('-', ' ').Replace('/', ' ').Replace('،', ' ').Replace(',', ' ')
-    .Replace('.', ' ').Replace('؛', ' ').Replace(':', ' ');
-
-record MatchEvaluation(Supplier Supplier, int Score, bool Eligible, string[] Reasons, string[] Warnings, Dictionary<string, int> Breakdown);
 
 record LoginRequest(string Username, string Password, bool RememberMe = false);
 record ChangePasswordRequest(string CurrentPassword, string NewPassword);

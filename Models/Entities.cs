@@ -44,6 +44,27 @@ public class SupplierProduct
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
+// Current capacity reports and lead time are scoped to the buyer organization.
+// Each report is retained so stale or superseded declarations remain auditable.
+public class SupplierProductCapability
+{
+    public int Id { get; set; }
+    public int OrganizationId { get; set; }
+    public int SupplierId { get; set; }
+    public int ProductId { get; set; }
+    public decimal AvailableQuantity { get; set; }
+    public string Unit { get; set; } = "عدد";
+    public int LeadTimeDays { get; set; }
+    public string SourceReference { get; set; } = "";
+    public string Status { get; set; } = "Declared";
+    public string ReportedBy { get; set; } = "";
+    public DateTime ReportedAt { get; set; } = DateTime.UtcNow;
+    public string? ReviewedBy { get; set; }
+    public DateTime? ReviewedAt { get; set; }
+    public string? ReviewScope { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
 public class SupplierCapability
 {
     public int Id { get; set; }

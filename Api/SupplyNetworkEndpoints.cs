@@ -13,6 +13,85 @@ public static class SupplyNetworkEndpoints
     public static IEndpointRouteBuilder MapSupplyNetworkEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var api = endpoints.MapGroup("/api").RequireAuthorization();
+        api.MapGet("/supplier-product-capabilities", async (ClaimsPrincipal principal, AppDb db) =>
+        {
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+            if (organizationId is null) return (IResult)Results.Forbid();
+            var rows = await db.SupplierProductCapabilities.AsNoTracking().Where(x => x.OrganizationId == organizationId)
+                .OrderByDescending(x => x.ReportedAt).Take(1000).ToListAsync();
+            var supplierIds = rows.Select(x => x.SupplierId).Distinct().ToArray();
+            var productIds = rows.Select(x => x.ProductId).Distinct().ToArray();
+            var suppliers = await db.Suppliers.AsNoTracking().Where(x => supplierIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name);
+            var products = await db.Products.AsNoTracking().Where(x => productIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => new { x.Name, x.Unit });
+            return (IResult)Results.Ok(rows.Select(x => new
+            {
+                x.Id, x.SupplierId, supplierName = suppliers.GetValueOrDefault(x.SupplierId), x.ProductId,
+                productName = products.GetValueOrDefault(x.ProductId)?.Name, productUnit = products.GetValueOrDefault(x.ProductId)?.Unit,
+                x.AvailableQuantity, x.Unit, x.LeadTimeDays, x.SourceReference, x.Status, x.ReportedBy, x.ReportedAt,
+                x.ReviewedBy, x.ReviewedAt, x.ReviewScope
+            }));
+        });
+
+        api.MapPost("/supplier-product-capabilities", async (CreateSupplierProductCapabilityRequest request, ClaimsPrincipal principal, AppDb db) =>
+        {
+            if (!await OrganizationAccess.HasAnyRoleAsync(principal, db, ProcurementWriters)) return (IResult)Results.Forbid();
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+            if (organizationId is null) return (IResult)Results.Forbid();
+            if (request.SupplierId <= 0 || request.ProductId <= 0 || request.AvailableQuantity < 0 ||
+                decimal.Round(request.AvailableQuantity, 2) != request.AvailableQuantity || request.LeadTimeDays is < 1 or > 3650 ||
+                string.IsNullOrWhiteSpace(request.Unit) || string.IsNullOrWhiteSpace(request.SourceReference) || request.SourceReference.Trim().Length > 500)
+                return (IResult)Results.BadRequest(new { message = "مقدار ظرفیت، زمان تحویل و مرجع گزارش معتبر نیست." });
+            var product = await db.Products.AsNoTracking().FirstOrDefaultAsync(x => x.Id == request.ProductId);
+            if (product is null || !await db.Suppliers.AnyAsync(x => x.Id == request.SupplierId))
+                return (IResult)Results.BadRequest(new { message = "تأمین‌کننده یا کالای انتخاب‌شده وجود ندارد." });
+            if (!string.Equals(product.Unit.Trim(), request.Unit.Trim(), StringComparison.OrdinalIgnoreCase))
+                return (IResult)Results.BadRequest(new { message = $"واحد ظرفیت باید با واحد کاتالوگ کالا ({product.Unit}) یکسان باشد." });
+
+            var actor = principal.Identity?.Name ?? "unknown";
+            var row = new SupplierProductCapability
+            {
+                OrganizationId = organizationId.Value, SupplierId = request.SupplierId, ProductId = request.ProductId,
+                AvailableQuantity = request.AvailableQuantity, Unit = product.Unit, LeadTimeDays = request.LeadTimeDays,
+                SourceReference = request.SourceReference.Trim(), Status = "Declared", ReportedBy = actor,
+                ReportedAt = DateTime.UtcNow, CreatedAt = DateTime.UtcNow
+            };
+            var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+            await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+            {
+                db.SupplierProductCapabilities.Add(row);
+                await db.SaveChangesAsync();
+                db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("SupplierProductCapability", row.Id.ToString(), "Reported", actor,
+                    JsonSerializer.Serialize(new { row.SupplierId, row.ProductId, row.AvailableQuantity, row.Unit, row.LeadTimeDays, row.SourceReference }), organizationCode));
+                await db.SaveChangesAsync();
+            });
+            return (IResult)Results.Created($"/api/supplier-product-capabilities/{row.Id}", new { row.Id, row.Status, row.ReportedAt });
+        });
+
+        api.MapPost("/supplier-product-capabilities/{id:int}/review", async (int id, ReviewSupplierProductCapabilityRequest request, ClaimsPrincipal principal, AppDb db) =>
+        {
+            if (!await OrganizationAccess.HasAnyRoleAsync(principal, db, "OrgAdmin", "ProcurementManager", "TechnicalReviewer", "Auditor")) return (IResult)Results.Forbid();
+            var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
+            if (organizationId is null) return (IResult)Results.Forbid();
+            var row = await db.SupplierProductCapabilities.FirstOrDefaultAsync(x => x.Id == id && x.OrganizationId == organizationId);
+            if (row is null) return (IResult)Results.NotFound();
+            if (string.Equals(row.ReportedBy, principal.Identity?.Name, StringComparison.OrdinalIgnoreCase)) return (IResult)Results.Forbid();
+            if (request.Decision is not ("VerifiedByBuyer" or "Rejected") || string.IsNullOrWhiteSpace(request.Scope) || request.Scope.Trim().Length > 500)
+                return (IResult)Results.BadRequest(new { message = "تصمیم و محدودهٔ دقیق بازبینی معتبر الزامی است." });
+            row.Status = request.Decision;
+            row.ReviewedBy = principal.Identity?.Name ?? "unknown";
+            row.ReviewedAt = DateTime.UtcNow;
+            row.ReviewScope = request.Scope.Trim();
+            var organizationCode = await OrganizationAccess.GetOrganizationCodeAsync(organizationId.Value, db);
+            await OrganizationAccess.ExecuteInTransactionAsync(db, async () =>
+            {
+                await db.SaveChangesAsync();
+                db.AuditEvents.Add(OrganizationAccess.CreateAuditEvent("SupplierProductCapability", row.Id.ToString(), "Reviewed", row.ReviewedBy,
+                    JsonSerializer.Serialize(new { row.Status, row.ReviewScope }), organizationCode));
+                await db.SaveChangesAsync();
+            });
+            return (IResult)Results.Ok(new { row.Id, row.Status, row.ReviewedBy, row.ReviewedAt, row.ReviewScope });
+        });
+
         api.MapGet("/inventory-snapshots", async (ClaimsPrincipal principal, AppDb db) =>
         {
             var organizationId = await OrganizationAccess.GetDefaultOrganizationIdAsync(principal, db);
@@ -155,6 +234,9 @@ public static class SupplyNetworkEndpoints
 
 public sealed record CreateInventorySnapshotRequest(int SupplierId, int ProductId, decimal QuantityOnHand,
     decimal QuantityReserved, decimal QuantityBlocked, DateTime ReportedAt, string SourceType, string SourceReference);
+public sealed record CreateSupplierProductCapabilityRequest(int SupplierId, int ProductId, decimal AvailableQuantity,
+    string Unit, int LeadTimeDays, string SourceReference);
+public sealed record ReviewSupplierProductCapabilityRequest(string Decision, string Scope);
 public sealed record CreateSupplierRelationshipRequest(int FromSupplierId, int ToSupplierId, int? ProductId,
     string RelationshipType, string SourceReference, int ConfidencePercent = 50, DateTime? ValidUntil = null);
 public sealed record ReviewSupplierRelationshipRequest(string Decision, string Scope);

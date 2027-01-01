@@ -42,5 +42,5 @@ assert 'MapPost("/purchase-history"' in program
 assert "data-purchase" in (root / "wwwroot/app.js").read_text(encoding="utf-8")
 assert "آخرین قیمت خرید قطعی" in (root / "wwwroot/app.js").read_text(encoding="utf-8")
 assert "PurchaseHistory" in migration_051 and "ProductId" in migration_051
-assert "schemaVersion = V07SchemaInitializer.Version" in program
+assert "schemaVersion = V08SchemaInitializer.Version" in program
 print("v0.5 baseline compatibility checks: PASS")
