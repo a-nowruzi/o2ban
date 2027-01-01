@@ -58,12 +58,13 @@ app.Use(async (context, next) =>
     }
     catch (Exception ex)
     {
-        app.Logger.LogError(ex, "Unhandled request error for {Path}", context.Request.Path);
+        var traceId = context.TraceIdentifier;
+        app.Logger.LogError(ex, "Unhandled request error {TraceId} for {Path}", traceId, context.Request.Path);
         if (!context.Response.HasStarted)
         {
             context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-            await context.Response.WriteAsJsonAsync(new { message = "خطای داخلی رخ داد. شناسه پیگیری را با مدیر سامانه در میان بگذارید." });
+            await context.Response.WriteAsJsonAsync(new { message = "خطای داخلی رخ داد. شناسهٔ پیگیری را به مدیر سامانه بدهید.", traceId });
         }
     }
 });
